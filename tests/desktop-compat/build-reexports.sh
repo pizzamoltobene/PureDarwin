@@ -8,8 +8,13 @@ for c in clang ld nm otool; do command -v "$c" >/dev/null || { echo "Missing bui
 lab=$(mktemp -d /tmp/pd-spot-reexports.XXXXXX)
 echo "Lab: $lab"
 mkdir -p "$lab/swift" "$lab/frameworks/_LocationEssentials.framework/Versions/A"
-printf '/* no implementation; real symbols are re-exported */\n' |
-    clang -target x86_64-apple-macosx13.0 -x c -c -o "$lab/empty.o" -
+echo 'Stage 1: compile empty object'
+printf '/* no implementation; real symbols are re-exported */\n' > "$lab/empty.c"
+if ! clang -c "$lab/empty.c" -o "$lab/empty.o"; then
+    clang -### -c "$lab/empty.c" -o "$lab/empty.o" 2>&1 || :
+    exit 1
+fi
+ls -l "$lab/empty.o"
 cat > "$lab/probe.c" <<'EOF'
 #include <dlfcn.h>
 #include <stdio.h>
@@ -36,7 +41,14 @@ int main(int argc, char **argv) {
     return fail?1:0;
 }
 EOF
-clang -target x86_64-apple-macosx13.0 "$lab/probe.c" -o "$lab/probe"
+echo "Stage 2: compile probe object"
+if ! clang -c "$lab/probe.c" -o "$lab/probe.o"; then
+    clang -### -c "$lab/probe.c" -o "$lab/probe.o" 2>&1 || :
+    exit 1
+fi
+echo "Stage 3: direct linker $(command -v ld)"
+ld -arch x86_64 -platform_version macos 26.5 26.5 -o "$lab/probe" "$lab/probe.o" -L/usr/lib -lSystem
+ls -l "$lab/probe"
 build() {
     missing=$1
     provider=$2
@@ -53,7 +65,7 @@ build() {
     while IFS= read -r sym; do
         if ! grep -Fxq -- "$sym" "$lab/provider.exports"; then echo "Missing provider symbol: $sym"; return 1; fi
     done < "$list"
-    ld -dylib -arch x86_64 -platform_version macos 13.0 26.5 \
+    ld -dylib -arch x86_64 -platform_version macos 26.5 26.5 \
         -install_name "$install" -reexport_library "$provider" \
         "$lab/empty.o" -L/usr/lib -lSystem -o "$target"
     # Confirm LC_REEXPORT_DYLIB records the original provider.
