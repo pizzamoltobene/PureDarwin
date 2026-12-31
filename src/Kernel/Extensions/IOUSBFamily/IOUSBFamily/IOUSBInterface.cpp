@@ -415,3 +415,59 @@ IOReturn IOUSBInterface::GetInterfaceStatus(USBStatus *status)
     *status = (USBStatus)data[0] | ((USBStatus)data[1] << 8);
     return kIOReturnSuccess;
 }
+
+// Assert against the public SDK version-3 field offsets before accessing them.
+static_assert(sizeof(IOUSBEndpointProperties)==15, "size");
+static_assert(offsetof(IOUSBEndpointProperties,bVersion)==0, "version");
+static_assert(offsetof(IOUSBEndpointProperties,bAlternateSetting)==1, "alt");
+static_assert(offsetof(IOUSBEndpointProperties,bDirection)==2, "direction");
+static_assert(offsetof(IOUSBEndpointProperties,bEndpointNumber)==3, "endpoint");
+static_assert(offsetof(IOUSBEndpointProperties,bTransferType)==4, "type");
+static_assert(offsetof(IOUSBEndpointProperties,bUsageType)==5, "usage");
+static_assert(offsetof(IOUSBEndpointProperties,bSyncType)==6, "sync");
+static_assert(offsetof(IOUSBEndpointProperties,bInterval)==7, "interval");
+static_assert(offsetof(IOUSBEndpointProperties,wMaxPacketSize)==8, "packet");
+static_assert(offsetof(IOUSBEndpointProperties,bMaxBurst)==10, "burst");
+static_assert(offsetof(IOUSBEndpointProperties,bMaxStreams)==11, "streams");
+static_assert(offsetof(IOUSBEndpointProperties,bMult)==12, "mult");
+static_assert(offsetof(IOUSBEndpointProperties,wBytesPerInterval)==13, "bytes");
+static_assert(kUSBEndpointPropertiesVersion3==3, "version constant");
+
+IOReturn IOUSBInterface::GetEndpointPropertiesV3(IOUSBEndpointProperties *properties)
+{
+    if (!properties || properties->bVersion != kUSBEndpointPropertiesVersion3 ||
+        properties->bEndpointNumber > 15 || properties->bDirection > kUSBIn)
+        return kIOReturnBadArgument;
+    if (!_device || !_configDesc || !_device->_configList)
+        return kIOReturnNotAttached;
+    IOBufferMemoryDescriptor *config = NULL;
+    for (unsigned i = 0; i < _device->_descriptor.bNumConfigurations; ++i) {
+        IOBufferMemoryDescriptor *buffer = _device->_configList[i];
+        if (buffer && buffer->getBytesNoCopy() == _configDesc) {
+            config = buffer;
+            break;
+        }
+    }
+    if (!config) return kIOReturnNotAttached;
+    PDEndpointInfo info = {};
+    PDEndpointResult ret = pdUSBFindEndpoint(
+        (const unsigned char *)config->getBytesNoCopy(), config->getLength(),
+        _bInterfaceNumber, properties->bAlternateSetting, properties->bEndpointNumber,
+        properties->bDirection, &info);
+    if (ret == PDEndpointNotFound) return kIOUSBEndpointNotFound;
+    if (ret != PDEndpointOK) return kIOReturnBadArgument;
+    PDEndpointV3 v = {};
+    ret = pdUSBEndpointV3(info, _device->GetSpeed(), &v);
+    if (ret == PDEndpointUnsupported) return kIOReturnUnsupported;
+    if (ret != PDEndpointOK) return kIOReturnBadArgument;
+    properties->bTransferType = v.transferType;
+    properties->bUsageType = v.usageType;
+    properties->bSyncType = v.syncType;
+    properties->bInterval = v.interval;
+    properties->wMaxPacketSize = v.maxPacketSize;
+    properties->bMaxBurst = v.maxBurst;
+    properties->bMaxStreams = v.maxStreams;
+    properties->bMult = v.mult;
+    properties->wBytesPerInterval = v.bytesPerInterval;
+    return kIOReturnSuccess;
+}

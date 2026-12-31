@@ -202,26 +202,25 @@ enum {
     kUSBMaxPipes = 32
 };
 
-/* Referenced by IOUSBInterface::GetEndpointPropertiesV3 (never called by
- * anything we implement - no isoc/SuperSpeed-companion support - defined
- * only so the header parses). */
+/* Public version 3 USB endpoint properties ABI (packed, 15 bytes). */
 #pragma pack(push, 1)
 typedef struct {
     UInt8  bVersion;
     UInt8  bAlternateSetting;
-    UInt8  bEndpointNumber;
     UInt8  bDirection;
+    UInt8  bEndpointNumber;
     UInt8  bTransferType;
-    UInt8  bSyncType;
     UInt8  bUsageType;
-    UInt16 wMaxPacketSize;
+    UInt8  bSyncType;
     UInt8  bInterval;
+    UInt16 wMaxPacketSize;
     UInt8  bMaxBurst;
     UInt8  bMaxStreams;
     UInt8  bMult;
     UInt16 wBytesPerInterval;
 } IOUSBEndpointProperties;
 #pragma pack(pop)
+enum { kUSBEndpointPropertiesVersion3 = 3 };
 
 /* EncodeRequest: packs a standard USB control-request signature (request,
  * direction, type, recipient) the way USBHub.h's kXxxFeature-style

@@ -11,6 +11,7 @@
 #include <IOKit/IOLib.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/usb/USBTracepoints.h>
+#include "PDUSBDescriptorValidation.h"
 
 // The stack owns this shared data symbol. Tracepoints are opt-in.
 UInt32 gUSBStackDebugFlags = 0;
@@ -208,7 +209,7 @@ UInt32 IOUSBController::GetBandwidthAvailableForDevice(USBDeviceAddress address)
 IOUSBDevice *IOUSBController::CreateAndConfigureDevice(USBDeviceAddress address, UInt8 speed,
                                                         UInt8 maxPacketSize0)
 {
-    IOUSBDevRequest req;
+    IOUSBDevRequest req = {};
 
     IOUSBDevice *dev = IOUSBDevice::NewDevice();
     if (!dev) return NULL;
@@ -226,7 +227,9 @@ IOUSBDevice *IOUSBController::CreateAndConfigureDevice(USBDeviceAddress address,
     req.wIndex = 0;
     req.wLength = sizeof(IOUSBDeviceDescriptor);
     req.pData = &dev->_descriptor;
-    if (UIMDeviceRequest(&req, address) != kIOReturnSuccess || dev->_descriptor.bNumConfigurations == 0) {
+    req.wLenDone = 0;
+    if (UIMDeviceRequest(&req, address) != kIOReturnSuccess ||
+        !pdUSBValidDeviceDescriptor((const unsigned char *)&dev->_descriptor, req.wLenDone)) {
         dev->release();
         return NULL;
     }
@@ -246,18 +249,32 @@ IOUSBDevice *IOUSBController::CreateAndConfigureDevice(USBDeviceAddress address,
         req.wIndex = 0;
         req.wLength = sizeof(cfgHdr);
         req.pData = &cfgHdr;
-        if (UIMDeviceRequest(&req, address) != kIOReturnSuccess || cfgHdr.wTotalLength < sizeof(cfgHdr)) {
+        req.wLenDone = 0;
+        if (UIMDeviceRequest(&req, address) != kIOReturnSuccess ||
+            req.wLenDone != sizeof(cfgHdr)) {
             dev->release();
             return NULL;
         }
+        size_t configLength = pdUSBConfigTotal((const unsigned char *)&cfgHdr, sizeof(cfgHdr));
+        if (!configLength) { dev->release(); return NULL; }
 
         IOBufferMemoryDescriptor *buf =
-            IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, kIODirectionInOut, cfgHdr.wTotalLength);
+            IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, kIODirectionInOut, configLength);
         if (!buf) { dev->release(); return NULL; }
 
-        req.wLength = cfgHdr.wTotalLength;
+        req.wLength = (UInt16)configLength;
         req.pData = buf->getBytesNoCopy();
-        if (UIMDeviceRequest(&req, address) != kIOReturnSuccess) {
+        req.wLenDone = 0;
+        if (!req.pData || buf->getLength() != configLength) {
+            buf->release();
+            dev->release();
+            return NULL;
+        }
+        bzero(req.pData, configLength);
+        if (UIMDeviceRequest(&req, address) != kIOReturnSuccess ||
+            req.wLenDone != configLength ||
+            !pdUSBValidConfigBlob((const unsigned char *)req.pData, configLength,
+                                  (const unsigned char *)&cfgHdr, sizeof(cfgHdr))) {
             buf->release();
             dev->release();
             return NULL;
