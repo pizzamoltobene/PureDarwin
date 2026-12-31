@@ -350,3 +350,15 @@ UInt16 IOUSBInterface::CalculateFullMaxPacketSize(IOUSBEndpointDescriptor *ed,
 {
     return ed ? ed->wMaxPacketSize : 0;
 }
+
+// Match the existing reserved declarations without changing vtable order.
+OSMetaClassDefineReservedUnused(IOUSBInterface, 10);
+OSMetaClassDefineReservedUnused(IOUSBInterface, 11);
+OSMetaClassDefineReservedUnused(IOUSBInterface, 12);
+OSMetaClassDefineReservedUnused(IOUSBInterface, 13);
+OSMetaClassDefineReservedUnused(IOUSBInterface, 14);
+OSMetaClassDefineReservedUnused(IOUSBInterface, 15);
+OSMetaClassDefineReservedUnused(IOUSBInterface, 16);
+OSMetaClassDefineReservedUnused(IOUSBInterface, 17);
+OSMetaClassDefineReservedUnused(IOUSBInterface, 18);
+OSMetaClassDefineReservedUnused(IOUSBInterface, 19);

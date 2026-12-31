@@ -10,6 +10,10 @@
 #include <IOKit/usb/IOUSBDevice.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
+#include <IOKit/usb/USBTracepoints.h>
+
+// The stack owns this shared data symbol. Tracepoints are opt-in.
+UInt32 gUSBStackDebugFlags = 0;
 
 #define super IOUSBBus
 

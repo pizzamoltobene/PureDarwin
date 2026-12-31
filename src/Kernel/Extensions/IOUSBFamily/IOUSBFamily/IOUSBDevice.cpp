@@ -519,3 +519,8 @@ IOUSBHubPolicyMaker *IOUSBDevice::GetHubParent()
 {
     return _expansionData ? _expansionData->_hubPolicyMaker : NULL;
 }
+
+// Match the existing reserved declarations without changing vtable order.
+OSMetaClassDefineReservedUnused(IOUSBDevice, 17);
+OSMetaClassDefineReservedUnused(IOUSBDevice, 18);
+OSMetaClassDefineReservedUnused(IOUSBDevice, 19);
