@@ -1,0 +1,14 @@
+# UniformTypeIdentifiers: three missing Swift getters
+
+2026-12-31, Intel macOS 25.6.0 reference and archived PureDarwin 2026.12.1. Implemented public `UTType.spreadsheet`, `UTType.presentation`, `UTType.webP` in the existing Swift value type and Objective-C declaration table/header. No system files or active checkout edited; tested isolated source copies match the changed files on this branch.
+
+Native reference returned public.spreadsheet and public.presentation declared, non-dynamic, no preferred filename/MIME, empty supertypes. WebP: org.webmproject.webp, webp, image/webp, transitive parents public.image, public.data, public.content, public.item. The new declaration table matches those properties without inventing document tags.
+
+Native tests independently compiled the registry with UTType/UTTagClass prefixed with PD (to avoid Apple's class/provider name collisions) and then the full Swift module as PDUniformTypeIdentifiers against the prefixed Objective-C module and Foundation. 14 Objective-C assertions passed and seven Swift checks passed, including case-insensitive tag lookup, transitive image/data conformance and Codable round-trip. Existing PNG/PDF behavior retained. See test sources. Prefix the original source class/type names and corresponding module map for native isolation. Target names were compiled separately using -module-name UniformTypeIdentifiers and a custom underlying Clang module.
+
+Target-name exports:
+- Objective-C archived 76 -> candidate 79, zero removed, added UTTypePresentation, UTTypeSpreadsheet, UTTypeWebP.
+- Swift archived 242 -> candidate 248, zero removed, three exact required getter exports and three property descriptors.
+- Both linked using archive paths and their actual compatibility versions. Initial Swift link required six weak force-load providers (CoreFoundation, Dispatch, IOKit, ObjectiveC, XPC, Builtin_float); corrected explicit archive links with -ignore_auto_link, no undefined link errors. Target binary SHA256 998dfd16434d2d5266ab26a3a17913c5412038449ed3510419053262cd949883 for Objective-C and c7aec0c449f6a906796d3d66a43aaabd4128d655b2e1da8a3696dc966c0c8158 for Swift. New native compiler emits three additional strong imports among the two dylibs, resolved at link. No target execution yet; no install. Candidate imports and dependency order must be evaluated on actual target before replacing any existing provider.
+
+Broader pass: 110 address-backed archived provider paths compared against all 445 outstanding strong candidate gaps. Only seven exact alternative-provider matches, all already known from the successful reexport probe (six Swift Darwin, one CLLocation); no new exact shortcut. Prior NaturalLanguage five strong imports and these three UTI getters have implementation candidates; this doesn't diminish the installed baseline count until deployed and verified. No semantic embedding model or desktop registration is claimed.
