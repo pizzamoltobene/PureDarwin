@@ -17,6 +17,8 @@
 #include "pd_drm_fb.h"
 #ifdef PDDRM_M370X_BRINGUP
 #include "pd_m370x_preflight.h"
+extern "C" void pd_m370x_set_sysinit_probe(int);
+extern "C" int pd_m370x_sysinit_probe_reached(void);
 #endif
 #ifdef PDDRM_AMD_PSP
 #include "../../Extensions/IOGOPFramebuffer/pd_m370x_policy.h"
@@ -77,6 +79,8 @@ private:
 	bool fM370XCancelled = false;
 	bool fM370XTrace = false;
 	bool fM370XLockProbe = false;
+	bool fM370XSysinitProbe = false;
+	void m370xProbeSysinit(void);
 	void m370xProbeSharedAttachLock(void);
 	void m370xCheckpoint(const char *stage);
 	static void attachM370XLater(void *self, wait_result_t);
@@ -178,11 +182,12 @@ PDFBSD_CLASS::probe(IOService *provider, SInt32 *score)
 	// to determine their size. Preserve the existing display fallback.
 	if (pci != NULL && pci->configRead16(kIOPCIConfigVendorID) == 0x1002 &&
 	    pci->configRead16(kIOPCIConfigDeviceID) == 0x6821) {
-		int enabled = 0, delay = 0, targetDelay = 0, lockProbe = 0;
+		int enabled = 0, delay = 0, targetDelay = 0, lockProbe = 0, sysinitProbe = 0;
 		PE_parse_boot_argn("pdm370x", &enabled, sizeof(enabled));
 		PE_parse_boot_argn("pddrm_delay", &delay, sizeof(delay));
 		PE_parse_boot_argn("pdm370x_delay", &targetDelay, sizeof(targetDelay));
 		PE_parse_boot_argn("pdm370x_lock_probe", &lockProbe, sizeof(lockProbe));
+		PE_parse_boot_argn("pdm370x_sysinit_probe", &sysinitProbe, sizeof(sysinitProbe));
 		const uint16_t subvendor = pci->configRead16((UInt8)0x2c);
 		const uint16_t subdevice = pci->configRead16((UInt8)0x2e);
 		IODeviceMemory *vram = pci->getDeviceMemoryWithRegister(kIOPCIConfigBaseAddress0);
@@ -194,8 +199,10 @@ PDFBSD_CLASS::probe(IOService *provider, SInt32 *score)
 		const char *why = pd_m370x_preflight(subvendor, subdevice, enabled, delay, targetDelay,
 		    bar0, bar2, vramLen, mmioLen);
 		if (why == NULL && ((lockProbe != 0 && lockProbe != 1) ||
-		    (lockProbe == 1 && targetDelay == 0)))
-			why = "M370X: lock probe requires pdm370x_lock_probe=1 and delayed attach";
+		    (sysinitProbe != 0 && sysinitProbe != 1) ||
+		    (lockProbe == 1 && sysinitProbe == 1) ||
+		    ((lockProbe == 1 || sysinitProbe == 1) && targetDelay == 0)))
+			why = "M370X: select one diagnostic probe with a nonzero target delay";
 		PDDRM_LOG("PDDRMradeon: M370X %04x:%04x BAR0 len 0x%llx BAR2 len 0x%llx: %s\n",
 		    subvendor, subdevice, (unsigned long long)vramLen,
 		    (unsigned long long)mmioLen, why == NULL ? "preflight passed" : why);
@@ -295,10 +302,12 @@ PDFBSD_CLASS::start(IOService *provider)
 		fDelay = targetDelay;
 		int trace = 0;
 		PE_parse_boot_argn("pdm370x_trace", &trace, sizeof(trace));
-		int lockProbe = 0;
+		int lockProbe = 0, sysinitProbe = 0;
 		PE_parse_boot_argn("pdm370x_lock_probe", &lockProbe, sizeof(lockProbe));
+		PE_parse_boot_argn("pdm370x_sysinit_probe", &sysinitProbe, sizeof(sysinitProbe));
 		fM370XLockProbe = lockProbe == 1;
-		fM370XTrace = trace == 1 || fM370XLockProbe;
+		fM370XSysinitProbe = sysinitProbe == 1;
+		fM370XTrace = trace == 1 || fM370XLockProbe || fM370XSysinitProbe;
 		fPCI->setProperty("PDDRMStatus", "attach delayed by pddrm_delay");
 		PDDRM_LOG("M370X: diagnostic countdown %d seconds, no PCI enable writes yet\n", targetDelay);
 		retain();
@@ -397,6 +406,8 @@ PDFBSD_CLASS::attachM370XLater(void *self, wait_result_t)
 		dev->m370xCheckpoint("04 I/O enable returned; before Linux compatibility init");
 		if (dev->fM370XLockProbe) {
 			dev->m370xProbeSharedAttachLock();
+		} else if (dev->fM370XSysinitProbe) {
+			dev->m370xProbeSysinit();
 		} else {
 			if (!dev->attachLinux())
 				PDDRM_LOG("M370X: diagnostic delayed attach failed\n");
@@ -428,6 +439,43 @@ PDFBSD_CLASS::m370xProbeSharedAttachLock(void)
 	fPCI->setProperty("PDDRMStatus", "M370X lock probe complete, PCI attach not attempted");
 	fPCI->close(this);
 	m370xCheckpoint("P5 PCI provider closed; GOP fallback retained");
+}
+
+// SYSINIT registers the Linux driver and its prerequisites. The Radeon glue
+ // hook detects this explicit diagnostic context and returns before actual
+ // LinuxKPI PCI probe. Use the original shared API and balance the lock,
+ // with no BootKC or ABI changes.
+void
+PDFBSD_CLASS::m370xProbeSysinit(void)
+{
+	fDevice = NULL;
+	pdos_xnu_init();
+	m370xCheckpoint("S1 compatibility init returned; before driver record");
+	struct pd_fbsd_driver *record = pd_fbsd_driver_record();
+	m370xCheckpoint("S2 record returned; before shared driver enter");
+	pd_fbsd_driver_enter(record);
+	pd_m370x_set_sysinit_probe(1);
+	// The layer uses a sleepable attach mutex; this diagnostic-only pause
+	// lets the log saver persist the boundary. No spinlock is held here.
+	PDDRM_LOG("M370X TRACE: S3 shared driver entered; before SYSINIT path\n");
+	IOSleep(3000);
+	fDevice = pd_fbsd_attach_pci_device(fPCI);
+	int reached = pd_m370x_sysinit_probe_reached();
+	pd_m370x_set_sysinit_probe(0);
+	pd_fbsd_driver_leave();
+	if (fDevice != NULL) {
+		// Unexpected: preserve ownership for the existing shutdown path,
+		// do not publish a framebuffer or claim successful control.
+		fPCI->setProperty("PDDRMStatus", "M370X SYSINIT probe returned unexpected device");
+		m370xCheckpoint("S5 unexpected non-null device; inspect before further tests");
+		return;
+	}
+	m370xCheckpoint(reached ? "S5 SYSINIT path returned; real PCI probe was skipped" :
+	    "S5 SYSINIT path returned without reaching hardware hook");
+	fPCI->setProperty("PDDRMStatus", reached ? "M370X SYSINIT probe complete, no PCI attach" :
+	    "M370X SYSINIT probe did not reach hardware hook");
+	fPCI->close(this);
+	m370xCheckpoint("S6 PCI provider closed; GOP fallback retained");
 }
 
 void
