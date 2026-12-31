@@ -92,10 +92,14 @@ extension CocoaError: _BridgedStoredNSError {
 }
 
 extension CocoaError.Code {
+	public static var coderReadCorrupt: CocoaError.Code { CocoaError.Code(rawValue: 4864) }
+	public static var coderValueNotFound: CocoaError.Code { CocoaError.Code(rawValue: 4865) }
 	public static var coderInvalidValue: CocoaError.Code { CocoaError.Code(rawValue: 4866) }
 }
 
 extension CocoaError {
+	public static var coderReadCorrupt: CocoaError.Code { .coderReadCorrupt }
+	public static var coderValueNotFound: CocoaError.Code { .coderValueNotFound }
 	public static var coderInvalidValue: CocoaError.Code { .coderInvalidValue }
 }
 
