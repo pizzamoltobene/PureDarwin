@@ -12,6 +12,6 @@ int main() {
         for (int radeon : {0, 1})
             for (int only : {0, 0x6821, 0x0d26})
                 for (int delay : {0, 1, -1})
-                    assert(pd_m370x_wait_for_radeon(enabled,radeon,only,delay) ==
+                    assert(pd_m370x_wait_for_radeon(enabled,radeon,only,delay,0) ==
                         (enabled==1 && radeon!=0 && delay==0 && (only==0 || only==0x6821)));
 }

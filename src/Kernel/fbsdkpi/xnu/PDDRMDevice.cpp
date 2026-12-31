@@ -59,6 +59,9 @@ public:
 	bool start(IOService *provider) override;
 	void stop(IOService *provider) override;
 	void systemWillShutdown(IOOptionBits specifier) override;
+#ifdef PDDRM_M370X_BRINGUP
+	void free() override;
+#endif
 
 private:
 	bool attachLinux(void);
@@ -67,6 +70,13 @@ private:
 	IOPCIDevice *fPCI;
 	void *fDevice;
 	int fDelay;
+#ifdef PDDRM_M370X_BRINGUP
+	// Only the exact Apple target's dedicated diagnostic delay uses this
+	// lock. Its retained worker can outlive stop, but never the object.
+	IOLock *fM370XAttachLock = NULL;
+	bool fM370XCancelled = false;
+	static void attachM370XLater(void *self, wait_result_t);
+#endif
 };
 
 OSDefineMetaClassAndStructors(PDFBSD_CLASS, IOService);
@@ -164,9 +174,10 @@ PDFBSD_CLASS::probe(IOService *provider, SInt32 *score)
 	// to determine their size. Preserve the existing display fallback.
 	if (pci != NULL && pci->configRead16(kIOPCIConfigVendorID) == 0x1002 &&
 	    pci->configRead16(kIOPCIConfigDeviceID) == 0x6821) {
-		int enabled = 0, delay = 0;
+		int enabled = 0, delay = 0, targetDelay = 0;
 		PE_parse_boot_argn("pdm370x", &enabled, sizeof(enabled));
 		PE_parse_boot_argn("pddrm_delay", &delay, sizeof(delay));
+		PE_parse_boot_argn("pdm370x_delay", &targetDelay, sizeof(targetDelay));
 		const uint16_t subvendor = pci->configRead16((UInt8)0x2c);
 		const uint16_t subdevice = pci->configRead16((UInt8)0x2e);
 		IODeviceMemory *vram = pci->getDeviceMemoryWithRegister(kIOPCIConfigBaseAddress0);
@@ -175,7 +186,7 @@ PDFBSD_CLASS::probe(IOService *provider, SInt32 *score)
 		const uint64_t mmioLen = mmio != NULL ? mmio->getLength() : 0;
 		const uint32_t bar0 = pci->configRead32(kIOPCIConfigBaseAddress0);
 		const uint32_t bar2 = pci->configRead32(kIOPCIConfigBaseAddress2);
-		const char *why = pd_m370x_preflight(subvendor, subdevice, enabled, delay,
+		const char *why = pd_m370x_preflight(subvendor, subdevice, enabled, delay, targetDelay,
 		    bar0, bar2, vramLen, mmioLen);
 		PDDRM_LOG("PDDRMradeon: M370X %04x:%04x BAR0 len 0x%llx BAR2 len 0x%llx: %s\n",
 		    subvendor, subdevice, (unsigned long long)vramLen,
@@ -232,6 +243,26 @@ PDFBSD_CLASS::start(IOService *provider)
 	if (fPCI == NULL)
 		return false;
 	fPCI->retain();
+#ifdef PDDRM_M370X_BRINGUP
+	int targetDelay = 0;
+	if (pd_m370x_target(fPCI->configRead16(kIOPCIConfigVendorID),
+	    fPCI->configRead16(kIOPCIConfigDeviceID), fPCI->configRead16((UInt8)0x2c),
+	    fPCI->configRead16((UInt8)0x2e))) {
+		PE_parse_boot_argn("pdm370x_delay", &targetDelay, sizeof(targetDelay));
+		if (!pd_m370x_delay_valid(targetDelay)) {
+			OSSafeReleaseNULL(fPCI);
+			return false;
+		}
+		if (targetDelay != 0) {
+			fM370XAttachLock = IOLockAlloc();
+			if (fM370XAttachLock == NULL) {
+				fPCI->setProperty("PDDRMStatus", "M370X delayed attach lock allocation failed");
+				OSSafeReleaseNULL(fPCI);
+				return false;
+			}
+		}
+	}
+#endif
 
 	// on the power plane, so the system shutdown reaches systemWillShutdown
 	static IOPMPowerState states[2] = {
@@ -248,6 +279,27 @@ PDFBSD_CLASS::start(IOService *provider)
 		fPCI->setProperty("PDDRMStatus", "probe failed: the pci device is held by another driver");
 		return false;
 	}
+#ifdef PDDRM_M370X_BRINGUP
+	if (targetDelay != 0) {
+		// No PCI decoding/bus mastering changes before the countdown.
+		// Keep the provider acquired; fail closed if the worker cannot start.
+		thread_t worker;
+		fDelay = targetDelay;
+		fPCI->setProperty("PDDRMStatus", "attach delayed by pddrm_delay");
+		PDDRM_LOG("M370X: diagnostic countdown %d seconds, no PCI enable writes yet\n", targetDelay);
+		retain();
+		if (kernel_thread_start(&PDFBSD_CLASS::attachM370XLater, this, &worker) != KERN_SUCCESS) {
+			release();
+			fPCI->setProperty("PDDRMStatus", "M370X diagnostic worker start failed");
+			fPCI->close(this);
+			PMstop();
+			OSSafeReleaseNULL(fPCI);
+			return false;
+		}
+		thread_deallocate(worker);
+		return true;
+	}
+#endif
 	fPCI->setBusMasterEnable(true);
 	fPCI->setMemoryEnable(true);
 	fPCI->setIOEnable(true);
@@ -297,6 +349,41 @@ PDFBSD_CLASS::attachLater(void *self, wait_result_t)
 	thread_terminate(current_thread());
 }
 
+#ifdef PDDRM_M370X_BRINGUP
+void
+PDFBSD_CLASS::attachM370XLater(void *self, wait_result_t)
+{
+	PDFBSD_CLASS *dev = (PDFBSD_CLASS *)self;
+	IOSleep((unsigned)dev->fDelay * 1000);
+
+	// Serialize the attach with stop/shutdown. In particular, a stop while
+	// the worker is sleeping cancels the attach before it can touch PCI.
+	IOLockLock(dev->fM370XAttachLock);
+	if (!dev->fM370XCancelled && dev->fPCI != NULL && !dev->isInactive()) {
+		dev->fPCI->setProperty("PDDRMStatus", "M370X diagnostic attach in progress");
+		PDDRM_LOG("M370X: countdown complete, enabling PCI and entering attach\n");
+		dev->fPCI->setBusMasterEnable(true);
+		dev->fPCI->setMemoryEnable(true);
+		dev->fPCI->setIOEnable(true);
+		if (!dev->attachLinux())
+			PDDRM_LOG("M370X: diagnostic delayed attach failed\n");
+	} else {
+		PDDRM_LOG("M370X: delayed attach cancelled before PCI enable\n");
+	}
+	IOLockUnlock(dev->fM370XAttachLock);
+	dev->release();
+	thread_terminate(current_thread());
+}
+
+void
+PDFBSD_CLASS::free()
+{
+	if (fM370XAttachLock != NULL)
+		IOLockFree(fM370XAttachLock);
+	IOService::free();
+}
+#endif
+
 bool
 PDFBSD_CLASS::attachLinux(void)
 {
@@ -325,6 +412,12 @@ PDFBSD_CLASS::attachLinux(void)
 void
 PDFBSD_CLASS::systemWillShutdown(IOOptionBits specifier)
 {
+#ifdef PDDRM_M370X_BRINGUP
+	if (fM370XAttachLock != NULL) {
+		IOLockLock(fM370XAttachLock);
+		fM370XCancelled = true;
+	}
+#endif
 	if (fDevice != NULL) {
 		// the scanout buffer goes before the driver puts the gpu to rest
 		if (pd_drm_fb != NULL)
@@ -333,16 +426,34 @@ PDFBSD_CLASS::systemWillShutdown(IOOptionBits specifier)
 		pd_fbsd_shutdown_device(fDevice);
 		IOLog(PDDRM_STR(PDFBSD_CLASS) ": gpu shut down\n");
 	}
+#ifdef PDDRM_M370X_BRINGUP
+	if (fM370XAttachLock != NULL)
+		IOLockUnlock(fM370XAttachLock);
+#endif
 	IOService::systemWillShutdown(specifier);
 }
 
 void
 PDFBSD_CLASS::stop(IOService *provider)
 {
-	// detaching a gpu driver is not supported yet, the device stays up
+	// Detaching an attached GPU is not supported yet. Only cancel an
+	// outstanding diagnostic countdown/serialize against its attach.
+#ifdef PDDRM_M370X_BRINGUP
+	if (fM370XAttachLock != NULL) {
+		IOLockLock(fM370XAttachLock);
+		fM370XCancelled = true;
+	}
+#endif
 	if (fPCI != NULL) {
-		fPCI->close(this);
+#ifdef PDDRM_M370X_BRINGUP
+		if (fM370XAttachLock == NULL || fPCI->isOpen(this))
+#endif
+			fPCI->close(this);
 		OSSafeReleaseNULL(fPCI);
 	}
+#ifdef PDDRM_M370X_BRINGUP
+	if (fM370XAttachLock != NULL)
+		IOLockUnlock(fM370XAttachLock);
+#endif
 	IOService::stop(provider);
 }

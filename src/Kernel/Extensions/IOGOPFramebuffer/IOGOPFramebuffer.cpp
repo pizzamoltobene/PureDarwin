@@ -375,12 +375,13 @@ gop_drm_driver(IOPCIDevice *pci)
     if (vendor == 0x1002) {
         if (pd_m370x_target(vendor, pci->configRead16(kIOPCIConfigDeviceID),
             pci->configRead16((UInt8)0x2c), pci->configRead16((UInt8)0x2e))) {
-            int enabled = 0, radeon = 1, only = 0, delay = 0;
+            int enabled = 0, radeon = 1, only = 0, delay = 0, targetDelay = 0;
             PE_parse_boot_argn("pdm370x", &enabled, sizeof(enabled));
             PE_parse_boot_argn("pdradeon", &radeon, sizeof(radeon));
             PE_parse_boot_argn("pddrm_only", &only, sizeof(only));
             PE_parse_boot_argn("pddrm_delay", &delay, sizeof(delay));
-            return pd_m370x_wait_for_radeon(enabled, radeon, only, delay) ? "radeon" : NULL;
+            PE_parse_boot_argn("pdm370x_delay", &targetDelay, sizeof(targetDelay));
+            return pd_m370x_wait_for_radeon(enabled, radeon, only, delay, targetDelay) ? "radeon" : NULL;
         }
         on = 1;
         PE_parse_boot_argn("pdamdgpu", &on, sizeof(on));
@@ -461,7 +462,8 @@ IOGOPFramebuffer::drmTimedOut(thread_call_param_t param, thread_call_param_t)
         // the drm kext leaves the reason it let go of the gpu in PDDRMStatus
         OSString *status = OSDynamicCast(OSString, gpu->getProperty("PDDRMStatus"));
         bool delayed = status != NULL && status->isEqualTo("attach delayed by pddrm_delay");
-        bool pending = delayed || status == NULL || status->isEqualTo("attached, no display lit yet");
+        bool pending = delayed || status == NULL || status->isEqualTo("attached, no display lit yet") ||
+            status->isEqualTo("M370X diagnostic attach in progress");
         // a driver from the aux KC probes late, so look again until it has given a reason
         // a delayed attach does not use up the checks
         if (pending && (delayed || self->drmChecks++ < 4)) {
