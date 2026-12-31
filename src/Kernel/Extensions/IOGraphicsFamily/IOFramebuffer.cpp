@@ -15322,6 +15322,12 @@ IOReturn IOFramebufferI2CInterface::create( IOFramebuffer * framebuffer, const c
 
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 
+// This optional vendor diagnostic has no generic implementation.
+IOReturn IOFramebuffer::diagnoseReport(void *, void *, void *, void *)
+{
+    return kIOReturnUnsupported;
+}
+
 OSMetaClassDefineReservedUsed(IOFramebuffer, 0);
 OSMetaClassDefineReservedUsed(IOFramebuffer, 1);
 OSMetaClassDefineReservedUsed(IOFramebuffer, 2);
