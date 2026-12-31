@@ -1,0 +1,14 @@
+--- a/drivers/gpu/drm/i915/gt/uc/intel_guc_ct.c
++++ b/drivers/gpu/drm/i915/gt/uc/intel_guc_ct.c
+@@ -868,7 +868,10 @@
+ {
+ 	struct ct_incoming_msg *msg;
+ 
+-	msg = kmalloc(struct_size(msg, msg, num_dwords), GFP_ATOMIC);
++	size_t bytes = size_add(sizeof(*msg), size_mul(num_dwords, sizeof(msg->msg[0])));
++	if (bytes == SIZE_MAX)
++		return NULL;
++	msg = kmalloc(bytes, GFP_ATOMIC);
+ 	if (msg)
+ 		msg->size = num_dwords;
+ 	return msg;
