@@ -1,0 +1,150 @@
+--- a/src/kc_builder.c
++++ b/src/kc_builder.c
+@@ -9,6 +9,7 @@
+ #include "prelink.h"
+ #include "auxkc.h"
+ #include "macho_fmt.h"
++#include "macho_view.h"
+ 
+ static uint8_t *read_file(const char *path, size_t *out_size) {
+   FILE *f = fopen(path, "rb");
+@@ -244,6 +245,62 @@
+   return 0;
+ }
+ 
++
++/* Diagnostic only: pre-resolve the two known weak forward references from
++ * FreeBSD KPI to the adjacent Linux KPI. No global symbol-table changes. */
++static const char *pd_forward_names[] = {
++  "_pd_lkpi_platform_attach", "_pd_lkpi_platform_bsddev"
++};
++static int pd_sym_compare(const void *a, const void *b) {
++  return strcmp(((const Sym *)a)->name, ((const Sym *)b)->name);
++}
++static uint64_t pd_unique_symbol(const SymTable *t, const char *name) {
++  uint64_t addr = 0;
++  size_t count = 0;
++  for (size_t i = 0; i < t->count; i++) {
++    if (!strcmp(t->syms[i].name, name)) { addr = t->syms[i].addr; count++; }
++  }
++  return count == 1 ? addr : 0;
++}
++static int pd_prepare_forward(const KextBundle *consumer, const KextBundle *provider,
++                              uint64_t cursor, const SymTable *base, SymTable *temp,
++                              uint64_t *next, uint64_t addresses[2]) {
++  MachoView cv, pv;
++  if (strcmp(consumer->id, "org.puredarwin.kpi.freebsd") ||
++      strcmp(provider->id, "org.puredarwin.kpi.linux") ||
++      macho_view(consumer->binary, consumer->binary_size, &cv) ||
++      macho_view(provider->binary, provider->binary_size, &pv) ||
++      cv.cputype != CPU_TYPE_X86_64 || pv.cputype != CPU_TYPE_X86_64) return -1;
++  uint64_t extent = macho_image_vm_extent(consumer->binary, consumer->binary_size);
++  if (!extent || extent > UINT64_MAX - 0xfff ||
++      cursor > UINT64_MAX - ALIGN_UP_64(extent, 0x1000)) return -1;
++  *next = cursor + ALIGN_UP_64(extent, 0x1000);
++  uint64_t text_end = macho_exec_vm_end(provider->binary, provider->binary_size);
++  SymTable raw = {0};
++  if (symtab_build_from_macho(&raw, provider->binary, provider->binary_size)) return -1;
++  for (unsigned j = 0; j < 2; j++) {
++    uint64_t val = pd_unique_symbol(&raw, pd_forward_names[j]);
++    if (!val || val >= text_end || *next > UINT64_MAX - val ||
++        symtab_lookup(base, pd_forward_names[j])) {
++      symtab_free(&raw); return -1;
++    }
++    addresses[j] = *next + val;
++  }
++  symtab_free(&raw);
++  if (base->count > SIZE_MAX / sizeof(Sym) - 2) return -1;
++  temp->count = temp->cap = base->count + 2;
++  temp->syms = malloc(temp->count * sizeof(Sym));
++  if (!temp->syms) return -1;
++  memcpy(temp->syms, base->syms, base->count * sizeof(Sym));
++  for (unsigned j = 0; j < 2; j++) {
++    temp->syms[base->count+j] = (Sym){(char *)pd_forward_names[j], addresses[j]};
++    fprintf(stderr, "PD forward test: %s -> 0x%llx\n", pd_forward_names[j],
++            (unsigned long long)addresses[j]);
++  }
++  qsort(temp->syms, temp->count, sizeof(Sym), pd_sym_compare);
++  return 0;
++}
++
+ int main(int argc, char *argv[]) {
+   const char *kernel_path = NULL;
+   const char *output_path = NULL;
+@@ -255,6 +312,7 @@
+   uint64_t kext_vmbase = 0;
+   uint64_t kc_base = 0;
+   int classic = 0;
++  int pd_forward_test = 0;
+   const char *aux_paths[MAX_KEXTS];
+   int num_aux_paths = 0;
+   const char *aux_output = NULL;
+@@ -275,6 +333,8 @@
+       kext_vmbase = strtoull(argv[++i], NULL, 16);
+     } else if (!strcmp(argv[i], "-kc-base") && i + 1 < argc) {
+       kc_base = strtoull(argv[++i], NULL, 16);
++    } else if (!strcmp(argv[i], "-pd-kpi-forward-test")) {
++      pd_forward_test = 1;
+     } else if (!strcmp(argv[i], "-classic")) {
+       classic = 1;
+     } else if (!strcmp(argv[i], "-aux-kext") && i + 1 < argc) {
+@@ -376,6 +436,8 @@
+   LinkedKext linked[MAX_KEXTS];
+   int nlinked = 0;
+ 
++  uint64_t pd_next = 0, pd_addr[2] = {0};
++  int pd_verified = 0;
+   // Link kexts in order. After each link, merge its exported symbols into
+   // ksyms so subsequent kexts can resolve inter-kext dependencies.
+   for (int i = 0; i < nkexts; i++) {
+@@ -390,11 +452,40 @@
+     lk->info_plist_xml = kb->info_plist_xml;
+     lk->info_plist_len = kb->info_plist_len;
+ 
+-    if (link_kext(kb->binary, kb->binary_size, &ksyms, vmcursor, lk) != 0) {
++    SymTable temp = {0};
++    const SymTable *link_syms = &ksyms;
++    int pd_consumer = pd_forward_test && !strcmp(kb->id, "org.puredarwin.kpi.freebsd");
++    int pd_provider = pd_forward_test && !strcmp(kb->id, "org.puredarwin.kpi.linux");
++    if (pd_consumer) {
++      if (pd_next || i + 1 >= nkexts ||
++          pd_prepare_forward(kb, &kbundles[i+1], vmcursor, &ksyms, &temp, &pd_next, pd_addr)) {
++        fprintf(stderr, "PD forward test: cannot prepare exact adjacent provider\n"); return 1;
++      }
++      link_syms = &temp;
++    }
++    int link_rc = link_kext(kb->binary, kb->binary_size, link_syms, vmcursor, lk);
++    free(temp.syms); /* borrowed symbol names, not an owning SymTable */
++    if (link_rc != 0) {
++      if (pd_consumer || pd_provider) return 1;
+       fprintf(stderr, "link_kext failed for %s (skipping)\n", kb->id);
+       continue;
+     }
+     patch_kmod_info(lk);
++    if (pd_consumer && vmcursor + ALIGN_UP_64(lk->vm_extent ? lk->vm_extent : lk->linked_size, 0x1000) != pd_next) {
++      fprintf(stderr, "PD forward test: provider placement changed\n"); return 1;
++    }
++    if (pd_provider) {
++      SymTable actual = {0};
++      if (!pd_next || pd_verified || vmcursor != pd_next ||
++          symtab_merge_from_linked(&actual, lk)) return 1;
++      for (unsigned j = 0; j < 2; j++)
++        if (pd_unique_symbol(&actual, pd_forward_names[j]) != pd_addr[j]) {
++          symtab_free(&actual); fprintf(stderr, "PD forward test: provider address mismatch\n"); return 1;
++        }
++      symtab_free(&actual);
++      pd_verified = 1;
++      fprintf(stderr, "PD forward test: both actual provider addresses verified\n");
++    }
+     symtab_merge_from_linked(&ksyms, lk);
+     // Space by what the kext occupies once mapped, not by its file size: a
+     // segment with vmsize > filesize (__bss, __LINKEDIT padding) runs past the
+@@ -405,6 +496,8 @@
+     nlinked++;
+   }
+ 
++  if (pd_forward_test && !pd_verified) { fprintf(stderr, "PD forward test: no verified provider pair\n"); return 1; }
++
+   // A kernel-only KC (nlinked == 0) is allowed for bring-up validation.
+   if (nkexts > 0 && nlinked == 0) {
+     fprintf(stderr, "No kexts linked\n");
