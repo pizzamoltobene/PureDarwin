@@ -17,6 +17,7 @@
 #include "pd_drm_fb.h"
 #ifdef PDDRM_M370X_BRINGUP
 #include "pd_m370x_preflight.h"
+extern "C" int get_system_inshutdown(void);
 extern "C" void pd_m370x_set_sysinit_probe(int);
 extern "C" int pd_m370x_sysinit_probe_reached(void);
 #endif
@@ -83,6 +84,8 @@ private:
 	void m370xProbeSysinit(void);
 	void m370xProbeSharedAttachLock(void);
 	void m370xCheckpoint(const char *stage);
+	bool m370xMayAttach(void);
+	void m370xCancelUnattached(void);
 	static void attachM370XLater(void *self, wait_result_t);
 #endif
 };
@@ -391,6 +394,27 @@ PDFBSD_CLASS::m370xCheckpoint(const char *stage)
 	IOSleep(3000);
 }
 
+// The XNU shutdown flag is set before root unmount and before the
+// late per-driver systemWillShutdown callback.
+bool
+PDFBSD_CLASS::m370xMayAttach(void)
+{
+	return !fM370XCancelled && fPCI != NULL && !isInactive() &&
+	    get_system_inshutdown() == 0;
+}
+
+void
+PDFBSD_CLASS::m370xCancelUnattached(void)
+{
+	fM370XCancelled = true;
+	PDDRM_LOG("M370X TRACE: Z1 cancelled delayed attach before hardware callback (shutdown or stop)\n");
+	if (fPCI != NULL) {
+		fPCI->setProperty("PDDRMStatus", "M370X delayed attach cancelled before hardware callback");
+		if (fPCI->isOpen(this))
+			fPCI->close(this);
+	}
+}
+
 void
 PDFBSD_CLASS::attachM370XLater(void *self, wait_result_t)
 {
@@ -400,16 +424,24 @@ PDFBSD_CLASS::attachM370XLater(void *self, wait_result_t)
 	// Serialize the attach with stop/shutdown. In particular, a stop while
 	// the worker is sleeping cancels the attach before it can touch PCI.
 	IOLockLock(dev->fM370XAttachLock);
-	if (!dev->fM370XCancelled && dev->fPCI != NULL && !dev->isInactive()) {
+	if (dev->m370xMayAttach()) {
 		dev->fPCI->setProperty("PDDRMStatus", "M370X diagnostic attach in progress");
 		PDDRM_LOG("M370X: countdown complete, enabling PCI and entering attach\n");
 		dev->m370xCheckpoint("01 before PCI bus mastering");
+		if (!dev->m370xMayAttach())
+			goto cancelled;
 		dev->fPCI->setBusMasterEnable(true);
 		dev->m370xCheckpoint("02 bus mastering returned; before memory enable");
+		if (!dev->m370xMayAttach())
+			goto cancelled;
 		dev->fPCI->setMemoryEnable(true);
 		dev->m370xCheckpoint("03 memory enable returned; before I/O enable");
+		if (!dev->m370xMayAttach())
+			goto cancelled;
 		dev->fPCI->setIOEnable(true);
 		dev->m370xCheckpoint("04 I/O enable returned; before Linux compatibility init");
+		if (!dev->m370xMayAttach())
+			goto cancelled;
 		if (dev->fM370XLockProbe) {
 			dev->m370xProbeSharedAttachLock();
 		} else if (dev->fM370XSysinitProbe) {
@@ -420,7 +452,8 @@ PDFBSD_CLASS::attachM370XLater(void *self, wait_result_t)
 			dev->m370xCheckpoint("08 attachLinux returned");
 		}
 	} else {
-		PDDRM_LOG("M370X: delayed attach cancelled before PCI enable\n");
+cancelled:
+		dev->m370xCancelUnattached();
 	}
 	IOLockUnlock(dev->fM370XAttachLock);
 	dev->release();
@@ -436,9 +469,12 @@ PDFBSD_CLASS::m370xProbeSharedAttachLock(void)
 	fDevice = NULL;
 	pdos_xnu_init();
 	m370xCheckpoint("P1 compatibility init returned; before driver record");
+	if (!m370xMayAttach()) { m370xCancelUnattached(); return; }
 	struct pd_fbsd_driver *record = pd_fbsd_driver_record();
 	m370xCheckpoint("P2 driver record returned; before shared driver enter");
+	if (!m370xMayAttach()) { m370xCancelUnattached(); return; }
 	pd_fbsd_driver_enter(record);
+	if (!m370xMayAttach()) { pd_fbsd_driver_leave(); m370xCancelUnattached(); return; }
 	PDDRM_LOG("M370X TRACE: P3 shared driver entered\n");
 	pd_fbsd_driver_leave();
 	m370xCheckpoint("P4 shared driver left; no Linux PCI attach attempted");
@@ -457,14 +493,22 @@ PDFBSD_CLASS::m370xProbeSysinit(void)
 	fDevice = NULL;
 	pdos_xnu_init();
 	m370xCheckpoint("S1 compatibility init returned; before driver record");
+	if (!m370xMayAttach()) { m370xCancelUnattached(); return; }
 	struct pd_fbsd_driver *record = pd_fbsd_driver_record();
 	m370xCheckpoint("S2 record returned; before shared driver enter");
+	if (!m370xMayAttach()) { m370xCancelUnattached(); return; }
 	pd_fbsd_driver_enter(record);
 	pd_m370x_set_sysinit_probe(1);
 	// The layer uses a sleepable attach mutex; this diagnostic-only pause
 	// lets the log saver persist the boundary. No spinlock is held here.
 	PDDRM_LOG("M370X TRACE: S3 shared driver entered; before SYSINIT path\n");
 	IOSleep(3000);
+	if (!m370xMayAttach()) {
+		pd_m370x_set_sysinit_probe(0);
+		pd_fbsd_driver_leave();
+		m370xCancelUnattached();
+		return;
+	}
 	fDevice = pd_fbsd_attach_pci_device(fPCI);
 	int reached = pd_m370x_sysinit_probe_reached();
 	pd_m370x_set_sysinit_probe(0);
@@ -499,12 +543,21 @@ PDFBSD_CLASS::attachLinux(void)
 	pdos_xnu_init();
 #ifdef PDDRM_M370X_BRINGUP
 	m370xCheckpoint("05 Linux compatibility init returned; before shared driver enter");
+	if (fM370XAttachLock != NULL && !m370xMayAttach()) {
+		m370xCancelUnattached();
+		return false;
+	}
 #endif
 
 	PDDRM_LOG(PDDRM_STR(PDFBSD_CLASS) ": attaching the linux driver\n");
 	// one attach at a time across every driver on the shared layer
 	pd_fbsd_driver_enter(pd_fbsd_driver_record());
 #ifdef PDDRM_M370X_BRINGUP
+	if (fM370XAttachLock != NULL && !m370xMayAttach()) {
+		pd_fbsd_driver_leave();
+		m370xCancelUnattached();
+		return false;
+	}
 	if (fM370XTrace)
 		PDDRM_LOG("M370X TRACE: 06 shared driver entered; calling PCI attach\n");
 #endif

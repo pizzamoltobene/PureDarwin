@@ -428,8 +428,14 @@ _fbsd_init_hardware_pci(driver_t *drivers[])
 	    pdos_pci_read(sPendingPci, PCI_device_id, 2) == 0x6821 &&
 	    pdos_pci_read(sPendingPci, PCI_subsystem_vendor_id, 2) == 0x106b &&
 	    pdos_pci_read(sPendingPci, PCI_subsystem_id, 2) == 0x0149;
-	if (hw_trace)
+	extern int get_system_inshutdown(void);
+	if (hw_trace) {
 		m370x_pci_checkpoint("H1 real attach path, before init_pci");
+		if (get_system_inshutdown()) {
+			kprintf("M370X TRACE: Z2 shutdown before PCI initialization\n");
+			return B_NOT_SUPPORTED;
+		}
+	}
 	status_t status = init_pci();
 	if (status != B_OK)
 		return status;
@@ -483,12 +489,16 @@ _fbsd_init_hardware_pci(driver_t *drivers[])
 	mtx_lock(&Giant);
 	if (hw_trace)
 		kprintf("M370X TRACE: H4 Giant acquired, calling device_probe\n");
-	int probe_result = device->methods.device_probe(device);
+	int probe_result = hw_trace && get_system_inshutdown() ? B_ERROR :
+	    device->methods.device_probe(device);
 	if (hw_trace)
 		kprintf("M370X TRACE: H5 device_probe returned %d, before device_attach\n", probe_result);
 	if (hw_trace)
 		pd_fbsd_m370x_hw_trace_active = 1;
-	int attach_result = probe_result >= 0 ? device_attach(device) : B_ERROR;
+	bool cancel_attach = hw_trace && get_system_inshutdown();
+	if (cancel_attach)
+		kprintf("M370X TRACE: Z3 shutdown before actual device_attach\n");
+	int attach_result = probe_result >= 0 && !cancel_attach ? device_attach(device) : B_ERROR;
 	if (hw_trace) {
 		pd_fbsd_m370x_hw_trace_active = 0;
 		kprintf("M370X TRACE: H6 device_attach returned %d\n", attach_result);

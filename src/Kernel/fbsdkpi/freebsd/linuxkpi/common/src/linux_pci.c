@@ -749,6 +749,14 @@ linux_pci_attach_device(device_t dev, struct pci_driver *pdrv,
 	}
 
 	M370X_LK_TRACE("A7 bridge hierarchy returned, before Radeon callback");
+#ifdef PD_LINUXKPI
+	extern int get_system_inshutdown(void);
+	if (hw_trace && get_system_inshutdown()) {
+		M370X_LK_TRACE("Z4 shutdown before Radeon hardware callback; normal LKPI error cleanup");
+		error = -ENODEV;
+		goto out_err;
+	}
+#endif
 	if (pdrv != NULL) {
 		error = pdrv->probe(pdev, id);
 		M370X_LK_TRACE("A8 Radeon callback returned");
