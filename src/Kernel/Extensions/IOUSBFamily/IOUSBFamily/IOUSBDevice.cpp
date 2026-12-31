@@ -15,7 +15,14 @@
 #include <IOKit/usb/IOUSBDevice.h>
 #include <IOKit/usb/IOUSBInterface.h>
 #include <IOKit/usb/IOUSBPipe.h>
+#include <IOKit/usb/IOUSBPipeV2.h>
 #include <IOKit/usb/IOUSBController.h>
+#include <IOKit/usb/IOUSBHubPolicyMaker.h>
+#include <IOKit/IOPlatformExpert.h>
+#include <libkern/c++/OSArray.h>
+#include <libkern/c++/OSDictionary.h>
+#include <libkern/c++/OSString.h>
+#include <libkern/c++/OSNumber.h>
 #include <IOKit/usb/IOUSBLog.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
@@ -575,4 +582,72 @@ IOReturn IOUSBDevice::ReturnExtraPower(UInt32 type, UInt32 returnedPower)
         // Hub-wide release/reallocate notifications require a real policy maker.
         return kIOReturnUnsupported;
     }
+}
+
+IOUSBPipeV2 *IOUSBDevice::MakePipe(const IOUSBEndpointDescriptor *ep,
+    IOUSBSuperSpeedEndpointCompanionDescriptor *sscd, IOUSBInterface *interface)
+{
+    if (!ep || !_controller) return NULL;
+    return IOUSBPipeV2::ToEndpoint(ep, sscd, this, _controller, interface);
+}
+
+// Iterate attached interfaces without retaining transient registry pointers
+// beyond the iterator lifetime; no whole-device reset or power change.
+void IOUSBDevice::OpenOrCloseAllInterfacePipes(bool open)
+{
+    OSIterator *iter = getClientIterator();
+    if (!iter) return;
+    while (OSObject *obj = iter->getNextObject()) {
+        IOUSBInterface *intf = OSDynamicCast(IOUSBInterface, obj);
+        if (intf && intf->GetDevice() == this) {
+            if (open) intf->ReopenPipes();
+            else intf->UnlinkPipes();
+        }
+    }
+    iter->release();
+}
+
+// The documented device-information flags are hub port state, not the
+// standard USB GET_STATUS device bits. Query an authoritative policy maker
+// when available, otherwise report unsupported without fabricating flags.
+IOReturn IOUSBDevice::GetDeviceInformation(UInt32 *info)
+{
+    if (!info) return kIOReturnBadArgument;
+    if (!_controller || !_expansionData) return kIOReturnNotAttached;
+    IOUSBHubPolicyMaker *hub = _expansionData->_hubPolicyMaker;
+    if (!hub || !_expansionData->_portNumber) return kIOReturnUnsupported;
+    UInt32 value = 0;
+    IOReturn ret = hub->GetPortInformation(_expansionData->_portNumber, &value);
+    if (ret == kIOReturnSuccess) *info = value;
+    return ret;
+}
+
+// A model-specific location override must never match a different machine
+// or USB port. The no-override case is explicitly a match in the public
+// IOUSBDevice contract; unknown property forms fail closed.
+bool IOUSBDevice::DoLocationOverrideAndModelMatch()
+{
+    OSObject *override = getProperty("OverrideIfAtLocationID");
+    if (!override) return true;
+    OSArray *entries = OSDynamicCast(OSArray, override);
+    OSNumber *location = OSDynamicCast(OSNumber, getProperty(kUSBDevicePropertyLocationID));
+    IOPlatformExpert *platform = getPlatform();
+    char model[128] = {};
+    if (!entries || !location || !platform ||
+        !platform->getModelName(model, sizeof(model)) || !model[0] ||
+        model[sizeof(model)-1] != 0) return false;
+    for (unsigned i = 0; i < entries->getCount(); ++i) {
+        OSObject *entry = entries->getObject(i);
+        OSDictionary *dict = OSDynamicCast(OSDictionary, entry);
+        OSNumber *targetLocation = dict ?
+            OSDynamicCast(OSNumber, dict->getObject("locationID")) :
+            OSDynamicCast(OSNumber, entry);
+        OSString *targetModel = dict ?
+            OSDynamicCast(OSString, dict->getObject("MacModel")) :
+            OSDynamicCast(OSString, getProperty("MacModel"));
+        if (targetLocation && targetModel &&
+            targetLocation->unsigned64BitValue() == location->unsigned64BitValue() &&
+            targetModel->isEqualTo(model)) return true;
+    }
+    return false;
 }

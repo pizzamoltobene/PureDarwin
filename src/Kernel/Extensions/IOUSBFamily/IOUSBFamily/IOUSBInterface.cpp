@@ -9,6 +9,7 @@
 #include <IOKit/usb/IOUSBInterface.h>
 #include <IOKit/usb/IOUSBDevice.h>
 #include <IOKit/usb/IOUSBPipe.h>
+#include <IOKit/usb/IOUSBPipeV2.h>
 #include <IOKit/usb/IOUSBController.h>
 #include <IOKit/usb/IOUSBLog.h>
 #include <IOKit/IOLib.h>
@@ -75,7 +76,8 @@ bool IOUSBInterface::start(IOService *provider)
     if (!_device)
         return false;
     SetProperties();
-    CreatePipes();
+    if (CreatePipes() != kIOReturnSuccess)
+        IOLog("IOUSBInterface::start: not all endpoints could be opened\n");
     return true;
 }
 
@@ -173,55 +175,170 @@ void IOUSBInterface::SetProperties(void)
 
 IOReturn IOUSBInterface::CreatePipes(void)
 {
-    if (!_device || !_configDesc || !_interfaceDesc) return kIOReturnNotAttached;
-
-    const UInt8 *base = (const UInt8 *)_configDesc;
-    UInt16 total = _configDesc->wTotalLength;
-    UInt32 off = (UInt32)((const UInt8 *)_interfaceDesc - base) + _interfaceDesc->bLength;
-    UInt8 found = 0;
-
-    while (off + 2 <= total && found < _bNumEndpoints) {
-        UInt8 len = base[off];
-        UInt8 type = base[off + 1];
-        if (len < 2 || off + len > total) break;
-
-        if (type == kUSBInterfaceDesc) {
-            /* Ran into the next interface (or alt setting) - endpoints for
-             * this interface/altsetting are exhausted. */
+    if (!_device || !_configDesc || !_interfaceDesc || !_device->_configList)
+        return kIOReturnNotAttached;
+    IOBufferMemoryDescriptor *config = NULL;
+    for (unsigned i = 0; i < _device->_descriptor.bNumConfigurations; ++i) {
+        IOBufferMemoryDescriptor *buffer = _device->_configList[i];
+        if (buffer && buffer->getBytesNoCopy() == _configDesc) {
+            config = buffer;
             break;
         }
-        if (type == kUSBEndpointDesc && len >= 7) {
-            const IOUSBEndpointDescriptor *epd = (const IOUSBEndpointDescriptor *)(base + off);
-            IOUSBPipe *pipe = _device->MakePipe(epd, this);
-            if (pipe) {
-                UInt8 idx = (epd->bEndpointAddress & 0x0F) +
-                            ((epd->bEndpointAddress & 0x80) ? (kUSBMaxPipes / 2) : 0);
-                if (idx < kUSBMaxPipes) _pipeList[idx] = pipe;
+    }
+    if (!config) return kIOReturnNotAttached;
+    const UInt8 *base = (const UInt8 *)config->getBytesNoCopy();
+    size_t length = config->getLength();
+    if (!base || length < 9) return kIOReturnBadArgument;
+    size_t total = (size_t)base[2] | ((size_t)base[3] << 8);
+    uintptr_t addr = (uintptr_t)_interfaceDesc, origin = (uintptr_t)base;
+    if (total > length || addr < origin || addr - origin > total ||
+        total - (addr - origin) < sizeof(IOUSBInterfaceDescriptor))
+        return kIOReturnBadArgument;
+    size_t off = addr - origin;
+    if (base[off] < sizeof(IOUSBInterfaceDescriptor) ||
+        base[off] > total - off || base[off+1] != kUSBInterfaceDesc)
+        return kIOReturnBadArgument;
+    off += base[off];
+    unsigned found = 0;
+    bool seen[kUSBMaxPipes] = {};
+    IOReturn first = kIOReturnSuccess;
+    while (off < total && found < _bNumEndpoints) {
+        if (total - off < 2 || base[off] < 2 || base[off] > total - off) {
+            if (first == kIOReturnSuccess) first = kIOReturnBadArgument;
+            break;
+        }
+        UInt8 len = base[off], type = base[off+1];
+        if (type == kUSBInterfaceDesc) break;
+        if (type == kUSBEndpointDesc) {
+            if (len < sizeof(IOUSBEndpointDescriptor)) {
+                if (first == kIOReturnSuccess) first = kIOReturnBadArgument;
+                break;
             }
-            found++;
+            const IOUSBEndpointDescriptor *epd = (const IOUSBEndpointDescriptor *)(base + off);
+            unsigned idx = (epd->bEndpointAddress & 0x0F) +
+                           ((epd->bEndpointAddress & 0x80) ? (kUSBMaxPipes / 2) : 0);
+            ++found;
+            if (idx >= kUSBMaxPipes || seen[idx]) {
+                if (first == kIOReturnSuccess) first = kIOReturnBadArgument;
+                break;
+            }
+            seen[idx] = true;
+            IOUSBPipe *pipe = _pipeList[idx];
+            if (pipe) {
+                IOReturn r = pipe->_descriptor == epd ?
+                    pipe->ReopenEndpoint() : kIOReturnBadArgument;
+                if (first == kIOReturnSuccess && r != kIOReturnSuccess) first = r;
+            } else {
+                if (_device->GetSpeed() == kUSBDeviceSpeedSuper) {
+                    const IOUSBSuperSpeedEndpointCompanionDescriptor *sscd =
+                        IOUSBPipe::ValidatedCompanion(epd, _device);
+                    if (sscd)
+                        pipe = _device->MakePipe(epd,
+                            const_cast<IOUSBSuperSpeedEndpointCompanionDescriptor *>(sscd), this);
+                } else {
+                    pipe = _device->MakePipe(epd, this);
+                }
+                if (pipe) _pipeList[idx] = pipe;
+                else if (first == kIOReturnSuccess) first = kIOReturnUnsupported;
+            }
         }
         off += len;
     }
-    return kIOReturnSuccess;
+    if (found != _bNumEndpoints && first == kIOReturnSuccess)
+        first = kIOReturnBadArgument;
+    return first;
 }
 
 void IOUSBInterface::ClosePipes(void)
 {
-    for (int i = 0; i < kUSBMaxPipes; i++) {
+    if (ClosePipesGated(true) != kIOReturnSuccess)
+        IOLog("IOUSBInterface::ClosePipes: endpoint teardown failed\n");
+    for (unsigned i = 0; i < kUSBMaxPipes; ++i) {
         if (_pipeList[i]) {
-            _pipeList[i]->Abort();
             _pipeList[i]->release();
             _pipeList[i] = NULL;
         }
     }
 }
 
-IOReturn IOUSBInterface::ResetPipes(void) { return kIOReturnSuccess; }
-IOReturn IOUSBInterface::AbortPipesGated(void) { return kIOReturnSuccess; }
-IOReturn IOUSBInterface::ClosePipesGated(bool close) { ClosePipes(); return kIOReturnSuccess; }
-IOReturn IOUSBInterface::ReopenPipesGated() { return CreatePipes(); }
-void IOUSBInterface::RememberStreamsGated(void) { }
-IOReturn IOUSBInterface::RecreateStreamsGated(void) { return kIOReturnSuccess; }
+IOReturn IOUSBInterface::ResetPipes(void)
+{
+    IOReturn first = kIOReturnSuccess;
+    for (unsigned i = 0; i < kUSBMaxPipes; ++i)
+        if (_pipeList[i] && _pipeList[i]->IsEndpointOpen()) {
+            IOReturn r = _pipeList[i]->Reset();
+            if (first == kIOReturnSuccess && r != kIOReturnSuccess) first = r;
+        }
+    return first;
+}
+IOReturn IOUSBInterface::AbortPipesGated(void)
+{
+    IOReturn first = kIOReturnSuccess;
+    for (unsigned i = 0; i < kUSBMaxPipes; ++i)
+        if (_pipeList[i] && _pipeList[i]->IsEndpointOpen()) {
+            IOReturn r = _pipeList[i]->Abort();
+            if (first == kIOReturnSuccess && r != kIOReturnSuccess) first = r;
+        }
+    return first;
+}
+IOReturn IOUSBInterface::ClosePipesGated(bool close)
+{
+    IOReturn first = kIOReturnSuccess;
+    for (unsigned i = 0; i < kUSBMaxPipes; ++i) {
+        IOUSBPipe *pipe = _pipeList[i];
+        if (!pipe) continue;
+        if (pipe->IsEndpointOpen()) {
+            IOReturn r = pipe->Abort();
+            if (first == kIOReturnSuccess && r != kIOReturnSuccess) first = r;
+            r = pipe->ClosePipe();
+            if (first == kIOReturnSuccess && r != kIOReturnSuccess) first = r;
+        }
+        if (close && !pipe->IsEndpointOpen()) {
+            _pipeList[i] = NULL;
+            pipe->release();
+        }
+    }
+    return first;
+}
+IOReturn IOUSBInterface::ReopenPipesGated()
+{
+    bool have = false;
+    IOReturn first = kIOReturnSuccess;
+    for (unsigned i = 0; i < kUSBMaxPipes; ++i) {
+        if (!_pipeList[i]) continue;
+        have = true;
+        IOReturn r = _pipeList[i]->ReopenEndpoint();
+        if (first == kIOReturnSuccess && r != kIOReturnSuccess) first = r;
+    }
+    return have ? first : CreatePipes();
+}
+void IOUSBInterface::RememberStreamsGated(void) { (void)RememberStreams(); }
+IOReturn IOUSBInterface::RecreateStreamsGated(void) { return RecreateStreams(); }
+
+void IOUSBInterface::UnlinkPipes()
+{
+    if (ClosePipesGated(false) != kIOReturnSuccess)
+        IOLog("IOUSBInterface::UnlinkPipes failed\n");
+}
+void IOUSBInterface::ReopenPipes()
+{
+    if (ReopenPipesGated() != kIOReturnSuccess)
+        IOLog("IOUSBInterface::ReopenPipes failed\n");
+}
+IOReturn IOUSBInterface::RememberStreams()
+{
+    // No UIM stream allocation is implemented. Do not pretend configured
+    // streams can be preserved if a future controller provides them.
+    for (unsigned i = 0; i < kUSBMaxPipes; ++i) {
+        IOUSBPipeV2 *v2 = OSDynamicCast(IOUSBPipeV2, _pipeList[i]);
+        if (v2 && v2->GetConfiguredStreams()) return kIOReturnUnsupported;
+    }
+    return kIOReturnSuccess;
+}
+IOReturn IOUSBInterface::RecreateStreams()
+{
+    return RememberStreams();
+}
 
 // the interface's own descriptor fields, declared in the header but never defined
 UInt8 IOUSBInterface::GetConfigValue() { return _configDesc ? _configDesc->bConfigurationValue : 0; }

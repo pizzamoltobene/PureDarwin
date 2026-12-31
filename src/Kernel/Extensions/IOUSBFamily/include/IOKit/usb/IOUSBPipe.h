@@ -64,12 +64,24 @@ protected:
 		UInt8						_uasUsageID;
 		UInt8						_usageType;
 		UInt8						_syncType;
+        bool _pdEndpointOpen;
     };
     ExpansionData * _expansionData;
     
     virtual void free();
     
     IOReturn ClosePipe(void);
+    // Non-virtual helpers: no change to the base class layout or vtable.
+    IOReturn AbortWithoutStreams();
+    IOReturn ReopenEndpoint();
+    bool IsEndpointOpen() const;
+    IOReturn ReadWithoutStreams(IOMemoryDescriptor *, UInt32, UInt32, IOByteCount, IOUSBCompletion *, IOByteCount *);
+    IOReturn WriteWithoutStreams(IOMemoryDescriptor *, UInt32, UInt32, IOByteCount, IOUSBCompletion *);
+    bool InitWithCompanion(const IOUSBEndpointDescriptor *, const IOUSBSuperSpeedEndpointCompanionDescriptor *,
+                           UInt8, USBDeviceAddress, IOUSBController *, IOUSBDevice *, IOUSBInterface *);
+    static const IOUSBSuperSpeedEndpointCompanionDescriptor *ValidatedCompanion(
+        const IOUSBEndpointDescriptor *, IOUSBDevice *);
+
 	
 public:
     

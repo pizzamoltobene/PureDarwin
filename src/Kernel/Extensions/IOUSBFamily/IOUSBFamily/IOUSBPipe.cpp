@@ -44,6 +44,7 @@
 #include "IOUSBInterfaceUserClient.h"
 
 #include "USBTracepoints.h"
+#include <IOKit/IOBufferMemoryDescriptor.h>
 
 //================================================================================================
 //
@@ -107,6 +108,44 @@ OSDefineMetaClassAndStructors(IOUSBPipe, OSObject)
 bool 
 IOUSBPipe::InitToEndpoint(const IOUSBEndpointDescriptor *ed, UInt8 speed, USBDeviceAddress address, IOUSBController * controller, IOUSBDevice * device, IOUSBInterface * interface)
 {
+    return InitWithCompanion(ed, ValidatedCompanion(ed, device), speed, address,
+                             controller, device, interface);
+}
+
+// Read a companion only within a known device-owned configuration buffer.
+const IOUSBSuperSpeedEndpointCompanionDescriptor *
+IOUSBPipe::ValidatedCompanion(const IOUSBEndpointDescriptor *ed, IOUSBDevice *device)
+{
+    if (!ed || !device || !device->_configList) return NULL;
+    for (unsigned i = 0; i < device->_descriptor.bNumConfigurations; ++i) {
+        IOBufferMemoryDescriptor *buf = device->_configList[i];
+        if (!buf) continue;
+        uintptr_t base = (uintptr_t)buf->getBytesNoCopy(), addr = (uintptr_t)ed;
+        size_t len = buf->getLength();
+        if (!base || addr < base || addr - base > len ||
+            len - (addr - base) < sizeof(IOUSBEndpointDescriptor)) continue;
+        if (len < 9) return NULL;
+        const UInt8 *raw = (const UInt8 *)base;
+        size_t total = (size_t)raw[2] | ((size_t)raw[3] << 8);
+        if (total > len || addr - base > total ||
+            total - (addr - base) < sizeof(IOUSBEndpointDescriptor)) return NULL;
+        size_t remaining = total - (addr - base);
+        if (ed->bDescriptorType != kUSBEndpointDesc || ed->bLength < sizeof(IOUSBEndpointDescriptor) ||
+            ed->bLength > remaining || remaining - ed->bLength < 6) return NULL;
+        const UInt8 *p = (const UInt8 *)ed + ed->bLength;
+        if (p[0] < 6 || p[0] > remaining - ed->bLength ||
+            p[1] != kUSBSuperSpeedEndpointCompanion) return NULL;
+        return (const IOUSBSuperSpeedEndpointCompanionDescriptor *)p;
+    }
+    return NULL;
+}
+
+bool
+IOUSBPipe::InitWithCompanion(const IOUSBEndpointDescriptor *ed,
+    const IOUSBSuperSpeedEndpointCompanionDescriptor *sscd, UInt8 speed,
+    USBDeviceAddress address, IOUSBController *controller, IOUSBDevice *device,
+    IOUSBInterface *interface)
+{
     IOReturn		err;
 	UInt16			baseMPS = 0;				// maximum of 1024
 	UInt8			mult = 0;					// only changed with HS Isoch
@@ -114,7 +153,7 @@ IOUSBPipe::InitToEndpoint(const IOUSBEndpointDescriptor *ed, UInt8 speed, USBDev
 	USBTrace_Start( kUSBTPipe, kTPPipeInitToEndpoint, (uintptr_t)this, (uintptr_t)ed, speed, address);
 	
     USBLog(1, "IOUSBPipe::ToEndpoint, obsolete method called");
-    if ( !super::init() || ed == 0)
+    if (!controller || !ed || !super::init())
         return (false);
 	
     // allocate our expansion data
@@ -153,11 +192,11 @@ IOUSBPipe::InitToEndpoint(const IOUSBEndpointDescriptor *ed, UInt8 speed, USBDev
 	_endpoint.bytesPerInterval = 0;
 	if (_endpoint.transferType == kUSBIsoc)
 	{
-		const UInt8 *companion = (const UInt8 *)ed + ed->bLength;
+		const UInt8 *companion = (const UInt8 *)sscd;
 		_endpoint.mult = mult;
 		_endpoint.bytesPerInterval = baseMPS * (mult + 1);
 		// a SuperSpeed endpoint's burst and interval size are in the companion right after it (usb 3.2 9.6.7)
-		if (speed == kUSBDeviceSpeedSuper && companion[0] >= 6 && companion[1] == 0x30)
+		if (speed == kUSBDeviceSpeedSuper && companion && companion[0] >= 6 && companion[1] == kUSBSuperSpeedEndpointCompanion)
 		{
 			_endpoint.maxBurst = companion[2];
 			_endpoint.mult = companion[3] & 3;
@@ -165,6 +204,13 @@ IOUSBPipe::InitToEndpoint(const IOUSBEndpointDescriptor *ed, UInt8 speed, USBDev
 		}
 	}
 	
+    if (speed == kUSBDeviceSpeedSuper && _endpoint.transferType == kUSBIsoc && !sscd)
+        return false;
+    if (speed == kUSBDeviceSpeedSuper && sscd && _endpoint.transferType != kUSBIsoc) {
+        _endpoint.maxBurst = sscd->bMaxBurst;
+        if (_endpoint.transferType == kUSBInterrupt)
+            _endpoint.bytesPerInterval = sscd->wBytesPerInterval;
+    }
     _endpoint.interval = ed->bInterval;
 	
 	if ( _endpoint.transferType == kUSBInterrupt)
@@ -232,6 +278,7 @@ IOUSBPipe::InitToEndpoint(const IOUSBEndpointDescriptor *ed, UInt8 speed, USBDev
         return false;
     }
     
+    _expansionData->_pdEndpointOpen = true;
 	USBTrace_End( kUSBTPipe, kTPPipeInitToEndpoint, (uintptr_t)this, 0, 0, 0);
     
     return true;
@@ -249,6 +296,7 @@ IOUSBPipe *
 IOUSBPipe::ToEndpoint(const IOUSBEndpointDescriptor *ed, IOUSBDevice * device, IOUSBController *controller, IOUSBInterface * interface)
 {
 	IOUSBPipe *	me = new IOUSBPipe;
+    if (!me || !ed || !device || !controller) { if (me) me->release(); return NULL; }
    
     USBLog(1, "IOUSBPipe::ToEndpoint, obsolete method 3 called");
 	USBLog(6, "IOUSBPipe[%p]::ToEndpoint device %p(%s), interface %p, ep: 0x%x,0x%x,%d,%d", me, device, device->getName(), interface, ed->bEndpointAddress, ed->bmAttributes, ed->wMaxPacketSize, ed->bInterval);
@@ -321,8 +369,13 @@ IOUSBPipe::Abort(void)
 		USBLog(5,"IOUSBPipe[%p]::AbortPipe  calling through to IOUSBPipeV2::Abort(kUSBAllStreams)",this);
 		return pipev2->Abort(kUSBAllStreams);
 	}
-	else
-	{
+	return AbortWithoutStreams();
+}
+
+IOReturn
+IOUSBPipe::AbortWithoutStreams()
+{
+    if (!IsEndpointOpen() || !_controller) return kIOReturnNotOpen;
 		USBLog(5,"IOUSBPipe[%p]::AbortPipe",this);
 		if (_CORRECTSTATUS != 0)
 		{
@@ -331,7 +384,6 @@ IOUSBPipe::Abort(void)
 		_CORRECTSTATUS = 0;
 		return _controller->AbortPipe(_address, &_endpoint);
 	}
-}
 
 
 //================================================================================================
@@ -367,7 +419,11 @@ IOUSBPipe::ClosePipe(void)
     // _controller->ClosePipe() will end up deleting the endpoint, which is necessary.  If we left this
     // call in the free method then this wouldn't get called if someone had an extra retain on the pipe object.
 
-    return _controller->ClosePipe(_address, &_endpoint);
+    if (!IsEndpointOpen()) return kIOReturnSuccess;
+    if (!_controller) return kIOReturnNotAttached;
+    IOReturn ret = _controller->ClosePipe(_address, &_endpoint);
+    if (ret == kIOReturnSuccess) _expansionData->_pdEndpointOpen = false;
+    return ret;
 }
 
 
@@ -680,8 +736,13 @@ IOUSBPipe::Read(IOMemoryDescriptor *buffer, UInt32 noDataTimeout, UInt32 complet
 	{
 		return pipev2->Read(0, buffer, noDataTimeout, completionTimeout, reqCount, completion, bytesRead);
 	}
-	else
-	{
+	return ReadWithoutStreams(buffer, noDataTimeout, completionTimeout, reqCount, completion, bytesRead);
+}
+
+IOReturn
+IOUSBPipe::ReadWithoutStreams(IOMemoryDescriptor *buffer, UInt32 noDataTimeout, UInt32 completionTimeout, IOByteCount reqCount, IOUSBCompletion *completion, IOByteCount *bytesRead)
+{
+    if (!IsEndpointOpen() || !_controller) return kIOReturnNotOpen;
 		IOReturn	err = kIOReturnSuccess;
 		
 		USBLog(7, "IOUSBPipe[%p]::Read #3 (addr %d:%d type %d) - reqCount = %qd", this, _address, _endpoint.number , _endpoint.transferType, (uint64_t)reqCount);
@@ -757,7 +818,6 @@ IOUSBPipe::Read(IOMemoryDescriptor *buffer, UInt32 noDataTimeout, UInt32 complet
 		
 		return(err);
 	}
-}
 
 IOReturn
 IOUSBPipe::Read(IOMemoryDescriptor *buffer, UInt32 noDataTimeout, UInt32 completionTimeout, IOByteCount reqCount, IOUSBCompletionWithTimeStamp *completionWithTimeStamp, IOByteCount *bytesRead)
@@ -884,8 +944,13 @@ IOUSBPipe::Write(IOMemoryDescriptor *buffer, UInt32 noDataTimeout, UInt32 comple
 	{
 		return pipev2->Write(0, buffer, noDataTimeout, completionTimeout, reqCount, completion);
 	}
-	else
-	{
+	return WriteWithoutStreams(buffer, noDataTimeout, completionTimeout, reqCount, completion);
+}
+
+IOReturn
+IOUSBPipe::WriteWithoutStreams(IOMemoryDescriptor *buffer, UInt32 noDataTimeout, UInt32 completionTimeout, IOByteCount reqCount, IOUSBCompletion *completion)
+{
+    if (!IsEndpointOpen() || !_controller) return kIOReturnNotOpen;
 		IOReturn	err = kIOReturnSuccess;
 		
 		USBLog(7, "IOUSBPipe[%p]::Write #3 (addr %d:%d type %d) - reqCount = %qd", this, _address, _endpoint.number , _endpoint.transferType, (uint64_t)reqCount);
@@ -957,7 +1022,6 @@ IOUSBPipe::Write(IOMemoryDescriptor *buffer, UInt32 noDataTimeout, UInt32 comple
 		
 		return err;
 	}
-}
 
 
 #pragma mark Isochronous 
@@ -1492,3 +1556,17 @@ OSMetaClassDefineReservedUnused(IOUSBPipe,  16);
 OSMetaClassDefineReservedUnused(IOUSBPipe,  17);
 OSMetaClassDefineReservedUnused(IOUSBPipe,  18);
 OSMetaClassDefineReservedUnused(IOUSBPipe,  19);
+
+bool IOUSBPipe::IsEndpointOpen() const
+{
+    return _expansionData && _expansionData->_pdEndpointOpen;
+}
+
+IOReturn IOUSBPipe::ReopenEndpoint()
+{
+    if (IsEndpointOpen()) return kIOReturnSuccess;
+    if (!_controller || !_expansionData) return kIOReturnNotAttached;
+    IOReturn ret = _controller->OpenPipe(_address, _SPEED, &_endpoint);
+    if (ret == kIOReturnSuccess) _expansionData->_pdEndpointOpen = true;
+    return ret;
+}

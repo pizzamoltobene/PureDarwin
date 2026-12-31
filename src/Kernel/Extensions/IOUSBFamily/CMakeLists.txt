@@ -24,6 +24,7 @@ target_sources(IOUSBFamily PRIVATE
     IOUSBFamily/IOUSBDevice.cpp
     IOUSBFamily/IOUSBInterface.cpp
     IOUSBFamily/IOUSBPipe.cpp
+    IOUSBFamily/IOUSBPipeV2.cpp
     IOUSBMassStorage/IOUSBMassStorageDisk.cpp
     IOUSBMassStorage/IOUSBMassStorageClass.cpp
 )
