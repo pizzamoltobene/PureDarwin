@@ -232,6 +232,9 @@ public struct ProgressView<Label: View, CurrentValueLabel: View>: View, _PDPrimi
 }
 
 extension ProgressView where CurrentValueLabel == EmptyView {
+	public init(_ title: LocalizedStringKey) where Label == Text {
+		self.fraction = nil; self.label = Text(title)
+	}
 	public init() where Label == EmptyView { self.fraction = nil; self.label = nil }
 }
 
