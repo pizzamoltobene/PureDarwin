@@ -194,6 +194,9 @@ enum {
 #ifndef iokit_usb_err
 #define iokit_usb_err(x) (0xe0004000 | (x))
 #endif
+#ifndef kIOUSBEndpointNotFound
+#define kIOUSBEndpointNotFound iokit_usb_err(0x57)
+#endif
 
 enum {
     kUSBMaxPipes = 32

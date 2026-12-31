@@ -12,6 +12,8 @@
 #include <IOKit/usb/IOUSBController.h>
 #include <IOKit/usb/IOUSBLog.h>
 #include <IOKit/IOLib.h>
+#include <IOKit/IOBufferMemoryDescriptor.h>
+#include "PDUSBEndpointQuery.h"
 
 #define super IOUSBNub
 
@@ -362,3 +364,54 @@ OSMetaClassDefineReservedUnused(IOUSBInterface, 16);
 OSMetaClassDefineReservedUnused(IOUSBInterface, 17);
 OSMetaClassDefineReservedUnused(IOUSBInterface, 18);
 OSMetaClassDefineReservedUnused(IOUSBInterface, 19);
+
+// Return descriptor properties from the device-owned buffer, not from an open
+// pipe. Use the actual allocation length rather than trusting wTotalLength.
+IOReturn IOUSBInterface::GetEndpointProperties(UInt8 alternateSetting,
+    UInt8 endpointNumber, UInt8 direction, UInt8 *transferType,
+    UInt16 *maxPacketSize, UInt8 *interval)
+{
+    if (!transferType || !maxPacketSize || !interval ||
+        endpointNumber > 15 || (direction != kUSBIn && direction != kUSBOut))
+        return kIOReturnBadArgument;
+    if (!_device || !_configDesc || !_device->_configList)
+        return kIOReturnNotAttached;
+    IOBufferMemoryDescriptor *config = NULL;
+    for (unsigned i = 0; i < _device->_descriptor.bNumConfigurations; ++i) {
+        IOBufferMemoryDescriptor *buffer = _device->_configList[i];
+        if (buffer && buffer->getBytesNoCopy() == _configDesc) {
+            config = buffer;
+            break;
+        }
+    }
+    if (!config) return kIOReturnNotAttached;
+    PDEndpointInfo info = {};
+    PDEndpointResult ret = pdUSBFindEndpoint(
+        (const unsigned char *)config->getBytesNoCopy(), config->getLength(),
+        _bInterfaceNumber, alternateSetting, endpointNumber, direction, &info);
+    if (ret == PDEndpointNotFound) return kIOUSBEndpointNotFound;
+    if (ret != PDEndpointOK) return kIOReturnBadArgument;
+    *transferType = info.transferType;
+    *maxPacketSize = info.maxPacketSize;
+    *interval = info.interval;
+    return kIOReturnSuccess;
+}
+
+IOReturn IOUSBInterface::GetInterfaceStatus(USBStatus *status)
+{
+    if (!status) return kIOReturnBadArgument;
+    if (!_device) return kIOReturnNotAttached;
+    UInt8 data[2] = {};
+    IOUSBDevRequest req = {};
+    req.bmRequestType = USBmakebmRequestType(kUSBIn, kUSBStandard, kUSBInterface);
+    req.bRequest = kUSBRqGetStatus;
+    req.wValue = 0;
+    req.wIndex = _bInterfaceNumber;
+    req.wLength = sizeof(data);
+    req.pData = data;
+    IOReturn ret = _device->DeviceRequest(&req);
+    if (ret != kIOReturnSuccess) return ret;
+    if (req.wLenDone != sizeof(data)) return kIOReturnUnderrun;
+    *status = (USBStatus)data[0] | ((USBStatus)data[1] << 8);
+    return kIOReturnSuccess;
+}
