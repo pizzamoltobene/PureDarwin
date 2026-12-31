@@ -51,6 +51,22 @@ pd_hangdump_emit(struct pd_hangdump *d, const char *s, size_t len, bool cont)
 	}
 }
 
+// Bounded search of the retained line; the kernel does not export libc strstr.
+static bool
+pd_hangdump_has_batch_marker(const char *s, size_t kept)
+{
+	static const char marker[] = " --- batch = ";
+	size_t n = sizeof(marker) - 1;
+
+	for (size_t i = 0; i < kept && s[i] != '\0'; i++) {
+		if (kept - i < n)
+			break;
+		if (memcmp(s + i, marker, n) == 0)
+			return true;
+	}
+	return false;
+}
+
 // one complete line of len bytes, s holds its first kept bytes, long ones are cut to their cap
 static void
 pd_hangdump_line(struct pd_hangdump *d, char *s, size_t kept, size_t len)
@@ -58,7 +74,7 @@ pd_hangdump_line(struct pd_hangdump *d, char *s, size_t kept, size_t len)
 	size_t cap = d->batch_next ? PD_HANGDUMP_BATCH : PD_HANGDUMP_LINE;
 
 	s[kept] = '\0';
-	d->batch_next = strstr(s, " --- batch = ") != NULL;
+	d->batch_next = pd_hangdump_has_batch_marker(s, kept);
 	pd_hangdump_emit(d, s, min(kept, cap), false);
 	if (len > cap && d->out < PD_HANGDUMP_MAX)
 		printf("i915 hang %u+ [%zu more bytes left out]\n", d->n, len - cap);
