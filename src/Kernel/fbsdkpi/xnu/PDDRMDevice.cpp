@@ -75,6 +75,8 @@ private:
 	// lock. Its retained worker can outlive stop, but never the object.
 	IOLock *fM370XAttachLock = NULL;
 	bool fM370XCancelled = false;
+	bool fM370XTrace = false;
+	void m370xCheckpoint(const char *stage);
 	static void attachM370XLater(void *self, wait_result_t);
 #endif
 };
@@ -285,6 +287,9 @@ PDFBSD_CLASS::start(IOService *provider)
 		// Keep the provider acquired; fail closed if the worker cannot start.
 		thread_t worker;
 		fDelay = targetDelay;
+		int trace = 0;
+		PE_parse_boot_argn("pdm370x_trace", &trace, sizeof(trace));
+		fM370XTrace = trace == 1;
 		fPCI->setProperty("PDDRMStatus", "attach delayed by pddrm_delay");
 		PDDRM_LOG("M370X: diagnostic countdown %d seconds, no PCI enable writes yet\n", targetDelay);
 		retain();
@@ -350,6 +355,18 @@ PDFBSD_CLASS::attachLater(void *self, wait_result_t)
 }
 
 #ifdef PDDRM_M370X_BRINGUP
+// Only the explicitly opted-in, exact Apple target's retained worker reaches
+// these checkpoints. Sleep in thread context, never inside the shared Linux
+// attach lock, so the existing log saver can persist each next-step marker.
+void
+PDFBSD_CLASS::m370xCheckpoint(const char *stage)
+{
+	if (!fM370XTrace)
+		return;
+	PDDRM_LOG("M370X TRACE: %s\n", stage);
+	IOSleep(3000);
+}
+
 void
 PDFBSD_CLASS::attachM370XLater(void *self, wait_result_t)
 {
@@ -362,11 +379,16 @@ PDFBSD_CLASS::attachM370XLater(void *self, wait_result_t)
 	if (!dev->fM370XCancelled && dev->fPCI != NULL && !dev->isInactive()) {
 		dev->fPCI->setProperty("PDDRMStatus", "M370X diagnostic attach in progress");
 		PDDRM_LOG("M370X: countdown complete, enabling PCI and entering attach\n");
+		dev->m370xCheckpoint("01 before PCI bus mastering");
 		dev->fPCI->setBusMasterEnable(true);
+		dev->m370xCheckpoint("02 bus mastering returned; before memory enable");
 		dev->fPCI->setMemoryEnable(true);
+		dev->m370xCheckpoint("03 memory enable returned; before I/O enable");
 		dev->fPCI->setIOEnable(true);
+		dev->m370xCheckpoint("04 I/O enable returned; before Linux compatibility init");
 		if (!dev->attachLinux())
 			PDDRM_LOG("M370X: diagnostic delayed attach failed\n");
+		dev->m370xCheckpoint("08 attachLinux returned");
 	} else {
 		PDDRM_LOG("M370X: delayed attach cancelled before PCI enable\n");
 	}
@@ -388,12 +410,22 @@ bool
 PDFBSD_CLASS::attachLinux(void)
 {
 	pdos_xnu_init();
+#ifdef PDDRM_M370X_BRINGUP
+	m370xCheckpoint("05 Linux compatibility init returned; before shared driver enter");
+#endif
 
 	PDDRM_LOG(PDDRM_STR(PDFBSD_CLASS) ": attaching the linux driver\n");
 	// one attach at a time across every driver on the shared layer
 	pd_fbsd_driver_enter(pd_fbsd_driver_record());
+#ifdef PDDRM_M370X_BRINGUP
+	if (fM370XTrace)
+		PDDRM_LOG("M370X TRACE: 06 shared driver entered; calling PCI attach\n");
+#endif
 	fDevice = pd_fbsd_attach_pci_device(fPCI);
 	pd_fbsd_driver_leave();
+#ifdef PDDRM_M370X_BRINGUP
+	m370xCheckpoint("07 PCI attach returned and shared driver left");
+#endif
 	if (fDevice == NULL) {
 		PDDRM_LOG(PDDRM_STR(PDFBSD_CLASS) ": the linux driver did not attach\n");
 		const char *last = pd_driver_last_error();
