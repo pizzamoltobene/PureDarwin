@@ -158,6 +158,9 @@ extension UTType {
 	public static var icns: UTType { _named("com.apple.icns") }
 	public static var svg: UTType { _named("public.svg-image") }
 	public static var heic: UTType { _named("public.heic") }
+	public static var webP: UTType { _named("org.webmproject.webp") }
+	public static var spreadsheet: UTType { _named("public.spreadsheet") }
+	public static var presentation: UTType { _named("public.presentation") }
 	public static var audiovisualContent: UTType { _named("public.audiovisual-content") }
 	public static var movie: UTType { _named("public.movie") }
 	public static var video: UTType { _named("public.video") }
