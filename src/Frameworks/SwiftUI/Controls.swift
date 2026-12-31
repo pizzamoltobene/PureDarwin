@@ -142,6 +142,9 @@ public struct TextField<Label: View>: View, _PDPrimitive {
 }
 
 extension TextField where Label == Text {
+	public init(_ title: LocalizedStringKey, text: Binding<String>, prompt: Text?) {
+		self.init(placeholder: prompt?.runs.map { $0.s }.joined() ?? title.string, text: text)
+	}
 	public init(_ title: LocalizedStringKey, text: Binding<String>) { self.init(placeholder: title.string, text: text) }
 	@_disfavoredOverload
 	public init<S: StringProtocol>(_ title: S, text: Binding<String>) { self.init(placeholder: String(title), text: text) }
