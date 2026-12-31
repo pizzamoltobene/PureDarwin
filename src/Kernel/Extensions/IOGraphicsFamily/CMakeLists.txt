@@ -9,6 +9,7 @@ target_sources(IOGraphicsFamily.kext PRIVATE
     IODisplay.cpp
     IODisplayWrangler.cpp
     IOFramebuffer.cpp
+    PDLZVNLogo.c
     IOFramebufferUserClient.cpp
     IOGraphicsDevice.cpp
     IOKit/graphics/tl/osmemory.cpp
@@ -27,7 +28,8 @@ target_include_directories(IOGraphicsFamily.kext PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../IONDRVSupport
     ${CMAKE_CURRENT_SOURCE_DIR}/../IOHIDFamily/IOHIDSystem
     ${CMAKE_CURRENT_SOURCE_DIR}/../IOHIDFamily/IOHIDSystem/IOKit/hidsystem
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../xnu/EXTERNAL_HEADERS)
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../xnu/EXTERNAL_HEADERS
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../../projects/libapfsrw/third_party/lzfse)
 target_link_libraries(IOGraphicsFamily.kext PRIVATE xnu_kernel_private_headers)
 target_compile_options(IOGraphicsFamily.kext PRIVATE
     -Wno-sign-conversion -Wno-implicit-int-conversion -Wno-shorten-64-to-32

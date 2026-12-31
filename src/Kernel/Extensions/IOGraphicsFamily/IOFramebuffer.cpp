@@ -2363,7 +2363,7 @@ inline void IOFramebuffer::CheckShield( IOFramebuffer * inst )
 #include "AppleLogo.h"
 #include "AppleLogo2X.h"
 
-extern "C" size_t lzvn_decode(void * __restrict dst, size_t dst_size, const void * __restrict src, size_t src_size);
+extern "C" size_t pd_lzvn_decode_logo(void * __restrict dst, size_t dst_size, const void * __restrict src, size_t src_size);
 
 #define rgb108(x) (((x) << 2) | ((x) >> 6))
 
@@ -2436,7 +2436,7 @@ static void IOFramebufferBootInitFB(IOVirtualAddress frameBuffer,
 		if (!logoData) logo = 0;
 		else
 		{
-			unpackedSize = lzvn_decode(logoData, lw * lh, src, srcSize);
+			unpackedSize = pd_lzvn_decode_logo(logoData, lw * lh, src, srcSize);
 			if (unpackedSize != (lw * lh)) logo = 0;
 		}
 	}

@@ -26,7 +26,11 @@ ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSI
 #ifndef LZVN_DECODE_BASE_H
 #define LZVN_DECODE_BASE_H
 
+#if defined(KERNEL) || defined(PD_LZVN_KERNEL_COMPAT)
+#include "lzvn_kernel_compat.h"
+#else
 #include "lzfse_internal.h"
+#endif
 
 /*! @abstract Base decoder state. */
 typedef struct {
