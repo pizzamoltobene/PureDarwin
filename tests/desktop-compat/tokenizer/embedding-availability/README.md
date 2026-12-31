@@ -1,0 +1,14 @@
+# NaturalLanguage compatibility: explicit no-model state
+
+2026-12-31, native Intel macOS 25.6.0 reference and archived PureDarwin 2026.12.1 link.
+
+This is a limited availability implementation of NLEmbedding, **not** a semantic embedding engine. On a system with no compatible models installed, it reports no supported revisions, returns nil from model factories and returns an error for unsupported file read/write operations. It neither fabricates vectors nor changes authorization, location, or desktop permissions. Apple model binaries and data are not included. An actual embedding provider is still required for any feature that needs semantic vectors. Callers which assume an embedding always exists may fail.
+
+- Native reference: unknown language returned nil from all four factories, empty revision sets, current revision 0; nonexistent file returned NLNaturalLanguageErrorDomain/1. Native "und" surprisingly advertised revision 1 although factories returned nil, so we do not claim identical language enumeration.
+- Prefixed availability implementation: 39 assertions passed, including four language tags, absent models, missing-file result, no writes and nil NSError pointer. Native combined dylib smoke: real mixed-script tokenization and early-stop, no-model state, exact Swift overlay symbols all passed.
+- Target class compiled with PD_NL_TARGET_NAMES. Archive-linked dylib exports NLTokenizer, NLEmbedding, both metaclasses, NLLanguageEnglish. Swift overlay has both strong imports and force-load symbol. Archived provider union contains all 40 Objective-C and 39 Swift strong imports; smoke executable 30/30. Linker accepted each with actual archived providers and their install names; no unresolved symbol warnings. This is archive validation, not actual-device behavior.
+- No system installation. v2 local package `pd-natural-language-smoke-v2.tar.gz` SHA256 `895b762d26fde37e1a8d60396746ee23a9ab7f1b6d3197a57640441d09ccbdec` contains only independently compiled project binaries, hashes and instructions.
+- Native paragraph reference probe confirmed that mixed CRLF grouping is not identical to Foundation paragraph boundaries. Keep documented Foundation behavior rather than overfitting the 24-case fixture; 23/24 previous reference cases remain the measured result.
+- Run isolated smoke from unpacked package: `./smoke-archive-link "$PWD/NaturalLanguage-archive-link.dylib" NLTokenizer "$PWD/libswiftNaturalLanguage-archive-link.dylib"`. The candidate does not install or register Spot. Next: target runtime test, then audit every existing provider's actual exported names before implementing remaining required frameworks (AppleArchive, Symbols, AVKit SwiftUI, OSLog, EventKit). Do not infer application launch from link success.
+
+Native test command from this folder: `xcrun clang -fobjc-arc -framework Foundation -framework NaturalLanguage PDNLEmbedding.m PDNLEmbeddingTest.m -o embedding-test && ./embedding-test`.
