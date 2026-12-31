@@ -78,6 +78,11 @@ public struct AppStorage<Value>: DynamicProperty {
 		Binding(get: { wrappedValue }, set: { wrappedValue = $0 })
 	}
 
+	// The native Bool-specialized initializer forwards to the existing storage path.
+	public init(wrappedValue: Bool, _ key: String, store: UserDefaults? = nil) where Value == Bool {
+		self.init(wrappedValue, key, store, read: { Bool._read($0, $1) }, write: { v, d, k in v._write(d, k) })
+	}
+
 	init(_ fallback: Value, _ key: String, _ store: UserDefaults?, read: @escaping (UserDefaults, String) -> Value?, write: @escaping (Value, UserDefaults, String) -> Void) {
 		box = _AppStorageBox(key, fallback, store ?? UserDefaults.standard, read, write)
 	}
