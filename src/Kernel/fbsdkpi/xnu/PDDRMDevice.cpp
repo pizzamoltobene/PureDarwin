@@ -76,6 +76,8 @@ private:
 	IOLock *fM370XAttachLock = NULL;
 	bool fM370XCancelled = false;
 	bool fM370XTrace = false;
+	bool fM370XLockProbe = false;
+	void m370xProbeSharedAttachLock(void);
 	void m370xCheckpoint(const char *stage);
 	static void attachM370XLater(void *self, wait_result_t);
 #endif
@@ -176,10 +178,11 @@ PDFBSD_CLASS::probe(IOService *provider, SInt32 *score)
 	// to determine their size. Preserve the existing display fallback.
 	if (pci != NULL && pci->configRead16(kIOPCIConfigVendorID) == 0x1002 &&
 	    pci->configRead16(kIOPCIConfigDeviceID) == 0x6821) {
-		int enabled = 0, delay = 0, targetDelay = 0;
+		int enabled = 0, delay = 0, targetDelay = 0, lockProbe = 0;
 		PE_parse_boot_argn("pdm370x", &enabled, sizeof(enabled));
 		PE_parse_boot_argn("pddrm_delay", &delay, sizeof(delay));
 		PE_parse_boot_argn("pdm370x_delay", &targetDelay, sizeof(targetDelay));
+		PE_parse_boot_argn("pdm370x_lock_probe", &lockProbe, sizeof(lockProbe));
 		const uint16_t subvendor = pci->configRead16((UInt8)0x2c);
 		const uint16_t subdevice = pci->configRead16((UInt8)0x2e);
 		IODeviceMemory *vram = pci->getDeviceMemoryWithRegister(kIOPCIConfigBaseAddress0);
@@ -190,6 +193,9 @@ PDFBSD_CLASS::probe(IOService *provider, SInt32 *score)
 		const uint32_t bar2 = pci->configRead32(kIOPCIConfigBaseAddress2);
 		const char *why = pd_m370x_preflight(subvendor, subdevice, enabled, delay, targetDelay,
 		    bar0, bar2, vramLen, mmioLen);
+		if (why == NULL && ((lockProbe != 0 && lockProbe != 1) ||
+		    (lockProbe == 1 && targetDelay == 0)))
+			why = "M370X: lock probe requires pdm370x_lock_probe=1 and delayed attach";
 		PDDRM_LOG("PDDRMradeon: M370X %04x:%04x BAR0 len 0x%llx BAR2 len 0x%llx: %s\n",
 		    subvendor, subdevice, (unsigned long long)vramLen,
 		    (unsigned long long)mmioLen, why == NULL ? "preflight passed" : why);
@@ -289,7 +295,10 @@ PDFBSD_CLASS::start(IOService *provider)
 		fDelay = targetDelay;
 		int trace = 0;
 		PE_parse_boot_argn("pdm370x_trace", &trace, sizeof(trace));
-		fM370XTrace = trace == 1;
+		int lockProbe = 0;
+		PE_parse_boot_argn("pdm370x_lock_probe", &lockProbe, sizeof(lockProbe));
+		fM370XLockProbe = lockProbe == 1;
+		fM370XTrace = trace == 1 || fM370XLockProbe;
 		fPCI->setProperty("PDDRMStatus", "attach delayed by pddrm_delay");
 		PDDRM_LOG("M370X: diagnostic countdown %d seconds, no PCI enable writes yet\n", targetDelay);
 		retain();
@@ -386,15 +395,39 @@ PDFBSD_CLASS::attachM370XLater(void *self, wait_result_t)
 		dev->m370xCheckpoint("03 memory enable returned; before I/O enable");
 		dev->fPCI->setIOEnable(true);
 		dev->m370xCheckpoint("04 I/O enable returned; before Linux compatibility init");
-		if (!dev->attachLinux())
-			PDDRM_LOG("M370X: diagnostic delayed attach failed\n");
-		dev->m370xCheckpoint("08 attachLinux returned");
+		if (dev->fM370XLockProbe) {
+			dev->m370xProbeSharedAttachLock();
+		} else {
+			if (!dev->attachLinux())
+				PDDRM_LOG("M370X: diagnostic delayed attach failed\n");
+			dev->m370xCheckpoint("08 attachLinux returned");
+		}
 	} else {
 		PDDRM_LOG("M370X: delayed attach cancelled before PCI enable\n");
 	}
 	IOLockUnlock(dev->fM370XAttachLock);
 	dev->release();
 	thread_terminate(current_thread());
+}
+
+// Probe the same serialization path after the same PCI-enable sequence, but
+// deliberately never run the Linux device attach. Keep the existing GOP
+// fallback and release PCI ownership after the balanced lock operation.
+void
+PDFBSD_CLASS::m370xProbeSharedAttachLock(void)
+{
+	fDevice = NULL;
+	pdos_xnu_init();
+	m370xCheckpoint("P1 compatibility init returned; before driver record");
+	struct pd_fbsd_driver *record = pd_fbsd_driver_record();
+	m370xCheckpoint("P2 driver record returned; before shared driver enter");
+	pd_fbsd_driver_enter(record);
+	PDDRM_LOG("M370X TRACE: P3 shared driver entered\n");
+	pd_fbsd_driver_leave();
+	m370xCheckpoint("P4 shared driver left; no Linux PCI attach attempted");
+	fPCI->setProperty("PDDRMStatus", "M370X lock probe complete, PCI attach not attempted");
+	fPCI->close(this);
+	m370xCheckpoint("P5 PCI provider closed; GOP fallback retained");
 }
 
 void
