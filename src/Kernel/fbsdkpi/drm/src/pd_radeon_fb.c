@@ -11,6 +11,7 @@
 
 #include "radeon.h"
 #include "radeon_object.h"
+#include "pd_radeon_scanout_bounds.h"
 
 struct drm_client_buffer *pd_drm_fb_alloc_pinned(struct drm_client_dev *client,
     u32 width, u32 height, u64 *phys);
@@ -25,7 +26,8 @@ pd_drm_fb_alloc_pinned(struct drm_client_dev *client, u32 width, u32 height, u64
 	struct drm_client_buffer *buf;
 	struct radeon_bo *rbo;
 	struct iosys_map map;
-	u64 gpu = 0, offset;
+	u64 gpu = 0;
+	uint64_t offset, physical;
 	int ret;
 
 	buf = drm_client_framebuffer_create(client, width, height, DRM_FORMAT_XRGB8888);
@@ -43,14 +45,15 @@ pd_drm_fb_alloc_pinned(struct drm_client_dev *client, u32 width, u32 height, u64
 		drm_client_framebuffer_delete(buf);
 		return ERR_PTR(ret);
 	}
-	offset = gpu - rdev->mc.vram_start;
-	if (offset + (u64)buf->fb->pitches[0] * height > rdev->mc.visible_vram_size) {
-		drm_err(client->dev, "pdfb: buffer at 0x%llx is past visible vram\n",
-		    (unsigned long long)offset);
+	if (!pd_radeon_scanout_bounds(gpu, rdev->mc.vram_start,
+	    rdev->mc.visible_vram_size, rdev->mc.aper_base,
+	    buf->fb->pitches[0], height, &offset, &physical)) {
+		drm_err(client->dev, "pdfb: scanout buffer at gpu 0x%llx is outside visible aperture\n",
+		    (unsigned long long)gpu);
 		pd_drm_fb_free_pinned(buf);
 		return ERR_PTR(-ENOSPC);
 	}
-	*phys = rdev->mc.aper_base + offset;
+	*phys = physical;
 	if (drm_client_buffer_vmap(buf, &map) == 0)
 		iosys_map_memset(&map, 0, 0, (size_t)buf->fb->pitches[0] * height);
 
