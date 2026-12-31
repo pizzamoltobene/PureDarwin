@@ -18,6 +18,9 @@
 #ifdef PDDRM_M370X_BRINGUP
 #include "pd_m370x_preflight.h"
 #endif
+#ifdef PDDRM_AMD_PSP
+#include "../../Extensions/IOGOPFramebuffer/pd_m370x_policy.h"
+#endif
 
 extern "C" const char *pd_driver_last_error(void);
 
@@ -126,6 +129,16 @@ PDFBSD_CLASS::probe(IOService *provider, SInt32 *score)
 	int on = PDDRM_GATE_DEFAULT;
 	IOPCIDevice *pci = OSDynamicCast(IOPCIDevice, provider);
 
+#ifdef PDDRM_AMD_PSP
+	// The Apple Cape Verde target uses legacy Radeon, not AMDGPU/PSP.
+	// Decline before touching hardware or overwriting Radeon probe status.
+	if (pci != NULL && pd_m370x_target(
+	    pci->configRead16(kIOPCIConfigVendorID), pci->configRead16(kIOPCIConfigDeviceID),
+	    pci->configRead16((UInt8)0x2c), pci->configRead16((UInt8)0x2e))) {
+		PDDRM_LOG(PDDRM_STR(PDFBSD_CLASS) ": Apple M370X reserved for radeon; skipping AMDGPU\n");
+		return NULL;
+	}
+#endif
 	PE_parse_boot_argn(PDDRM_GATE_BOOTARG, &on, sizeof(on));
 	// boot-arg pddrm_only=0xDDDD attaches only to that pci device id, to test one gpu of several
 	int only = 0;

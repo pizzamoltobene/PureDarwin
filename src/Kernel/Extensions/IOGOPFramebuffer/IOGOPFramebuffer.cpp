@@ -1,4 +1,5 @@
 #include "IOGOPFramebuffer.h"
+#include "pd_m370x_policy.h"
 
 #include <IOKit/pci/IOPCIDevice.h>
 #include <IOKit/IOUserClient.h>
@@ -372,6 +373,15 @@ gop_drm_driver(IOPCIDevice *pci)
         return "nouveau";
     }
     if (vendor == 0x1002) {
+        if (pd_m370x_target(vendor, pci->configRead16(kIOPCIConfigDeviceID),
+            pci->configRead16((UInt8)0x2c), pci->configRead16((UInt8)0x2e))) {
+            int enabled = 0, radeon = 1, only = 0, delay = 0;
+            PE_parse_boot_argn("pdm370x", &enabled, sizeof(enabled));
+            PE_parse_boot_argn("pdradeon", &radeon, sizeof(radeon));
+            PE_parse_boot_argn("pddrm_only", &only, sizeof(only));
+            PE_parse_boot_argn("pddrm_delay", &delay, sizeof(delay));
+            return pd_m370x_wait_for_radeon(enabled, radeon, only, delay) ? "radeon" : NULL;
+        }
         on = 1;
         PE_parse_boot_argn("pdamdgpu", &on, sizeof(on));
         return on ? "amdgpu" : NULL;
