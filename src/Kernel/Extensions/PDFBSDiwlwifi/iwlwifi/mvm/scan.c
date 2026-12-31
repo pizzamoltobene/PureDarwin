@@ -3603,8 +3603,15 @@ void iwl_mvm_rx_channel_survey_notif(struct iwl_mvm *mvm,
 			n_channels += mvm->hw->wiphy->bands[band]->n_channels;
 		}
 
-		mvm->acs_survey = kzalloc_flex(*mvm->acs_survey, channels,
-					       n_channels);
+		/* AppleClang cannot apply typeof to this counted_by flex
+		 * member. Keep the annotation, checked allocation and count. */
+		if (n_channels > INT_MAX)
+			return;
+		size_t alloc_size = size_add(sizeof(*mvm->acs_survey),
+					     size_mul(n_channels, sizeof(struct iwl_mvm_acs_survey_channel)));
+		if (alloc_size == SIZE_MAX)
+			return;
+		mvm->acs_survey = kzalloc(alloc_size, GFP_KERNEL);
 
 		if (!mvm->acs_survey)
 			return;

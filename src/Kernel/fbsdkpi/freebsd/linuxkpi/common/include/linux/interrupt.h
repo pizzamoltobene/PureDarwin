@@ -34,6 +34,9 @@
 #include <linux/pci.h>
 #include <linux/irqreturn.h>
 #include <linux/hardirq.h>
+#ifdef __PUREDARWIN__
+#include <linux/errno.h>
+#endif
 
 #include <sys/param.h>
 #include <sys/interrupt.h>
@@ -130,6 +133,13 @@ devm_free_irq(struct device *xdev, unsigned int irq, void *p)
 static inline int
 irq_set_affinity_hint(int vector, const cpumask_t *mask)
 {
+#ifdef __PUREDARWIN__
+    /* The XNU shim has no interrupt-affinity backend. Never report a
+     * non-null affinity hint as applied. Clearing a hint that has never
+     * been installed is harmless and requires no cpuset_root provider. */
+    (void)vector;
+    return mask == NULL ? 0 : -EOPNOTSUPP;
+#else
 	int error;
 
 	if (mask != NULL)
@@ -138,6 +148,7 @@ irq_set_affinity_hint(int vector, const cpumask_t *mask)
 		error = intr_setaffinity(vector, CPU_WHICH_IRQ, cpuset_root);
 
 	return (-error);
+#endif
 }
 
 struct msi_desc *lkpi_pci_msi_desc_alloc(unsigned int);

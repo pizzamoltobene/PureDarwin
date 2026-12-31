@@ -2107,8 +2107,15 @@ void iwl_mld_handle_channel_survey_notif(struct iwl_mld *mld,
 			n_channels += mld->wiphy->bands[band]->n_channels;
 		}
 
-		mld->channel_survey = kzalloc_flex(*mld->channel_survey,
-						   channels, n_channels);
+		/* AppleClang cannot apply typeof to this counted_by flex
+		 * member. Keep the annotation, checked allocation and count. */
+		if (n_channels > INT_MAX)
+			return;
+		size_t alloc_size = size_add(sizeof(*mld->channel_survey),
+					     size_mul(n_channels, sizeof(struct iwl_mld_survey_channel)));
+		if (alloc_size == SIZE_MAX)
+			return;
+		mld->channel_survey = kzalloc(alloc_size, GFP_KERNEL);
 
 		if (!mld->channel_survey)
 			return;
