@@ -59,3 +59,124 @@ diff -ruN a/drivers/gpu/drm/radeon/radeon_drv.c b/drivers/gpu/drm/radeon/radeon_
  	return ret;
  }
  
+--- a/drivers/gpu/drm/radeon/radeon_bios.c
++++ b/drivers/gpu/drm/radeon/radeon_bios.c
+@@ -31,6 +31,9 @@
+ #endif
+ #include <linux/pci.h>
+ #include <linux/slab.h>
++#ifdef __PUREDARWIN__
++#include <linux/firmware.h>
++#endif
+ 
+ #include <drm/drm_device.h>
+ 
+@@ -670,11 +673,98 @@
+ }
+ #endif
+ 
++#ifdef __PUREDARWIN__
++/* Local ROM exported by the exact Apple Cape Verde's firmware, not shipped.
++ * Keep PCI ROM BAR untouched while GOP is driving the built-in display. */
++static uint16_t pd_m370x_rom_u16(const uint8_t *p)
++{
++	return (uint16_t)p[0] | ((uint16_t)p[1] << 8);
++}
++
++static bool pd_m370x_rom_valid(const uint8_t *rom, size_t size)
++{
++	size_t image, pcir, atom, table, len, i;
++	uint8_t sum = 0;
++
++	/* The platform exports a 64 KiB buffer, with a smaller x86 image
++	 * and trailing padding. Validate the declared image's checksum. */
++	if (!rom || size != 65536 || rom[0] != 0x55 || rom[1] != 0xaa)
++		return false;
++	image = (size_t)rom[2] * 512;
++	if (image < 0x4a || image > size)
++		return false;
++	pcir = pd_m370x_rom_u16(rom + 0x18);
++	if (pcir > image - 0x18 || memcmp(rom + pcir, "PCIR", 4) ||
++	    pd_m370x_rom_u16(rom + pcir + 4) != 0x1002 ||
++	    pd_m370x_rom_u16(rom + pcir + 6) != 0x6821)
++		return false;
++	len = pd_m370x_rom_u16(rom + pcir + 0x0a);
++	if (len < 0x18 || len > image - pcir ||
++	    (size_t)pd_m370x_rom_u16(rom + pcir + 0x10) * 512 != image ||
++	    rom[pcir + 0x14] != 0 || !(rom[pcir + 0x15] & 0x80))
++		return false;
++	for (i = 0; i < image; i++)
++		sum += rom[i];
++	if (sum != 0)
++		return false;
++	atom = pd_m370x_rom_u16(rom + 0x48);
++	if (!atom || atom > image - 0x22)
++		return false;
++	len = pd_m370x_rom_u16(rom + atom);
++	if (len < 0x22 || len > image - atom ||
++	    (memcmp(rom + atom + 4, "ATOM", 4) && memcmp(rom + atom + 4, "MOTA", 4)))
++		return false;
++	for (i = 0x1e; i <= 0x20; i += 2) {
++		table = pd_m370x_rom_u16(rom + atom + i);
++		if (!table || table > image - 4)
++			return false;
++		len = pd_m370x_rom_u16(rom + table);
++		if (len < 4 || len > image - table)
++			return false;
++	}
++	return true;
++}
++
++static bool pd_m370x_local_bios(struct radeon_device *rdev)
++{
++	const struct firmware *fw = NULL;
++	int ret;
++
++	ret = request_firmware(&fw, "radeon/AppleM370X-106b0149.rom", rdev->dev);
++	if (ret || !fw) {
++		DRM_ERROR("M370X: local firmware ROM missing; no PCI ROM BAR fallback\n");
++		return false;
++	}
++	if (!pd_m370x_rom_valid(fw->data, fw->size)) {
++		DRM_ERROR("M370X: local firmware ROM invalid; no PCI ROM BAR fallback\n");
++		release_firmware(fw);
++		return false;
++	}
++	rdev->bios = kmemdup(fw->data, fw->size, GFP_KERNEL);
++	release_firmware(fw);
++	if (!rdev->bios)
++		return false;
++	DRM_INFO("M370X: validated local firmware ROM; PCI ROM BAR untouched\n");
++	return true;
++}
++#endif
++
+ bool radeon_get_bios(struct radeon_device *rdev)
+ {
+ 	bool r;
+ 	uint16_t tmp;
+ 
++#ifdef __PUREDARWIN__
++	if (rdev->pdev->vendor == 0x1002 && rdev->pdev->device == 0x6821 &&
++	    rdev->pdev->subsystem_vendor == 0x106b &&
++	    rdev->pdev->subsystem_device == 0x0149) {
++		/* Fail closed instead of invoking a hardware ROM reader. */
++		r = pd_m370x_local_bios(rdev);
++		if (!r)
++			return false;
++		goto validate_bios;
++	}
++#endif
+ 	r = radeon_atrm_get_bios(rdev);
+ 	if (!r)
+ 		r = radeon_acpi_vfct_bios(rdev);
+@@ -686,6 +776,9 @@
+ 		r = radeon_read_disabled_bios(rdev);
+ 	if (!r)
+ 		r = radeon_read_platform_bios(rdev);
++#ifdef __PUREDARWIN__
++validate_bios:
++#endif
+ 	if (!r || rdev->bios == NULL) {
+ 		DRM_ERROR("Unable to locate a BIOS ROM\n");
+ 		rdev->bios = NULL;
