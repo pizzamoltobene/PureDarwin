@@ -265,3 +265,44 @@ diff -ruN a/drivers/gpu/drm/radeon/radeon_drv.c b/drivers/gpu/drm/radeon/radeon_
  	if (r)
  		dev_err(dev->dev, "Fatal error during modeset init\n");
  
+--- a/drivers/gpu/drm/radeon/si.c
++++ b/drivers/gpu/drm/radeon/si.c
+@@ -6436,6 +6436,17 @@
+ /*
+  * startup/shutdown callbacks
+  */
++#ifdef __PUREDARWIN__
++/* Opt-in diagnostic only. Limit this to the measured Apple Cape Verde
++ * subsystem; UVD is an optional video decoder, not the GFX/DMA engine. */
++static bool pd_m370x_defer_uvd(uint16_t vendor, uint16_t device,
++    uint16_t subvendor, uint16_t subdevice, long opt)
++{
++	return opt == 1 && vendor == 0x1002 && device == 0x6821 &&
++	    subvendor == 0x106b && subdevice == 0x0149;
++}
++#endif
++
+ static void si_uvd_init(struct radeon_device *rdev)
+ {
+ 	int r;
+@@ -6833,6 +6844,20 @@
+ 	struct radeon_ring *ring = &rdev->ring[RADEON_RING_TYPE_GFX_INDEX];
+ 	int r;
+ 
++#ifdef __PUREDARWIN__
++	/* Use the normal unsupported-UVD path before BIOS/clock/BO setup.
++	 * Keep ring 5 uninitialized and not ready, not a false success. */
++	if (rdev->has_uvd) {
++		extern long pd_drm_tunable_long(const char *path, long def);
++		if (pd_m370x_defer_uvd(rdev->pdev->vendor, rdev->pdev->device,
++		    rdev->pdev->subsystem_vendor, rdev->pdev->subsystem_device,
++		    pd_drm_tunable_long("pdm370x.uvd_defer", 0))) {
++			DRM_INFO("M370X: diagnostic UVD decoding deferred; ring 5 not available\n");
++			rdev->has_uvd = false;
++		}
++	}
++#endif
++
+ 	/* Read BIOS */
+ 	if (!radeon_get_bios(rdev)) {
+ 		if (ASIC_IS_AVIVO(rdev))
