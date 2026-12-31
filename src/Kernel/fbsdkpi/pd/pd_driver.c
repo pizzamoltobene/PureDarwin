@@ -302,7 +302,7 @@ m370x_pci_probe_enabled(void)
 static void
 m370x_pci_checkpoint(const char *stage)
 {
-	printf("M370X TRACE: %s\n", stage);
+	kprintf("M370X TRACE: %s\n", stage);
 	// Only on the dedicated delayed diagnostic thread, outside Giant.
 	pdos_sleep_us(3000000);
 }
@@ -320,7 +320,7 @@ m370x_pci_probe_only(driver_t *drivers[])
 
 	m370x_pci_checkpoint("L1 entering LinuxKPI PCI path, attach prohibited");
 	if (pd_fbsd_probe_release_root == NULL || pd_fbsd_m370x_radeon_driver == NULL) {
-		printf("M370X TRACE: missing LKPI cleanup hook or Radeon registration; no attach\n");
+		kprintf("M370X TRACE: missing LKPI cleanup hook or Radeon registration; no attach\n");
 		return B_NOT_SUPPORTED;
 	}
 	status = init_pci();
@@ -350,7 +350,7 @@ m370x_pci_probe_only(driver_t *drivers[])
 	m370x_pci_checkpoint("L5 resources prepared; before driver selection");
 	driver = __haiku_probe_drivers(&probe, drivers);
 	if (driver == NULL || driver != pd_fbsd_m370x_radeon_driver) {
-		printf("M370X TRACE: L6 driver selection failed or wrong driver: %s\n",
+		kprintf("M370X TRACE: L6 driver selection failed or wrong driver: %s\n",
 		    driver != NULL ? driver->name : "(none)");
 		status = B_NOT_SUPPORTED;
 		goto done;
@@ -369,10 +369,10 @@ m370x_pci_probe_only(driver_t *drivers[])
 	}
 	m370x_pci_checkpoint("L7 child prepared; before Giant");
 	mtx_lock(&Giant);
-	printf("M370X TRACE: L8 Giant acquired; before device_probe\n");
+	kprintf("M370X TRACE: L8 Giant acquired; before device_probe\n");
 	probe_result = device->methods.device_probe(device);
 	mtx_unlock(&Giant);
-	printf("M370X TRACE: L9 device_probe returned %d; Giant released; no device_attach\n",
+	kprintf("M370X TRACE: L9 device_probe returned %d; Giant released; no device_attach\n",
 	    probe_result);
 	pdos_sleep_us(3000000);
 	status = probe_result >= 0 ? B_OK : B_NOT_SUPPORTED;
@@ -387,12 +387,12 @@ done:
 		// be used after the complete root deletion.
 		int cleanup = device_delete_child(NULL, root);
 		if (cleanup != 0) {
-			printf("M370X TRACE: L10 root cleanup failed %d\n", cleanup);
+			kprintf("M370X TRACE: L10 root cleanup failed %d\n", cleanup);
 			return B_ERROR;
 		}
 		pd_fbsd_probe_release_root(root);
 	}
-	printf("M370X TRACE: L10 probe-only cleanup complete; status %d; hardware attach skipped\n",
+	kprintf("M370X TRACE: L10 probe-only cleanup complete; status %d; hardware attach skipped\n",
 	    (int)status);
 	return status;
 }
@@ -410,7 +410,7 @@ _fbsd_init_hardware_pci(driver_t *drivers[])
 	    pdos_pci_read(sPendingPci, PCI_vendor_id, 2) == 0x1002 &&
 	    pdos_pci_read(sPendingPci, PCI_device_id, 2) == 0x6821) {
 		if (!m370x_pci_probe_enabled()) {
-			printf("M370X TRACE: PCI probe rejected by shared-layer gate; no attach\n");
+			kprintf("M370X TRACE: PCI probe rejected by shared-layer gate; no attach\n");
 			return B_NOT_SUPPORTED;
 		}
 		return m370x_pci_probe_only(drivers);
