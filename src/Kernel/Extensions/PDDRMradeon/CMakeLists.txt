@@ -77,7 +77,7 @@ add_fbsdkpi_driver(PDDRMradeon
 
 # radeon attaches by default, pdradeon=0 leaves the gpu to the GOP framebuffer
 # its own framebuffer and presenter class names, so it shares the aux KC with amdgpu
-target_compile_definitions(PDDRMradeon.kext PRIVATE PDDRM_OPT_OUT_BOOTARG="pdradeon"
+target_compile_definitions(PDDRMradeon.kext PRIVATE PDDRM_OPT_OUT_BOOTARG="pdradeon" PDDRM_M370X_BRINGUP
     PDDRMFramebuffer=PDDRMFramebufferRadeon PDDRMPresenter=PDDRMPresenterRadeon)
 target_include_directories(PDDRMradeon.kext PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/../IOACPIFamily/include"

@@ -287,6 +287,11 @@ static void
 fill_bars(void *dev, pci_info *info)
 {
 	uint16 command = pdos_pci_read(dev, PCI_command, 2);
+	// On the dual-GPU MacBookPro11,5, EFI may leave a running display.
+	// Trust only assigned IOKit memory windows on this specific GPU.
+	bool m370x = info->vendor_id == 0x1002 && info->device_id == 0x6821 &&
+	    info->u.h0.subsystem_vendor_id == 0x106b &&
+	    info->u.h0.subsystem_id == 0x0149;
 
 	for (int bar = 0; bar < 6; bar++) {
 		uint16 reg = PCI_base_registers + bar * 4;
@@ -297,7 +302,7 @@ fill_bars(void *dev, pci_info *info)
 		uint64 size = pdos_pci_bar_size(dev, bar);
 
 		info->u.h0.base_registers_pci[bar] = value;
-		if (size == 0) {
+		if (size == 0 && !m370x) {
 			uint64 mask = probe_bar(dev, reg, is64);
 			uint32 low = (uint32)mask;
 			if (low == 0 || low == 0xffffffff)
@@ -313,6 +318,14 @@ fill_bars(void *dev, pci_info *info)
 			info->u.h0.base_registers[bar] = 0;
 			info->u.h0.base_register_sizes[bar] = 0;
 			info->u.h0.base_register_flags[bar] = 0;
+			if (m370x && is64) {
+				// Even an unassigned 64-bit BAR consumes two slots.
+				bar++;
+				info->u.h0.base_registers_pci[bar] = high;
+				info->u.h0.base_registers[bar] = 0;
+				info->u.h0.base_register_sizes[bar] = 0;
+				info->u.h0.base_register_flags[bar] = 0;
+			}
 			continue;
 		}
 		if (io) {
