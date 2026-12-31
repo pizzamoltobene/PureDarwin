@@ -1,0 +1,18 @@
+filename	bytes	sha256	header
+verde_pfp.bin	8832	de1f0740675cdda451db53146ea4dbfead5f0eebb6c926e85f11489815817efa	common header 1.0, payload 8576, offset 256
+verde_me.bin	8832	e05a223dd364303d2b259e6442dec83fa6d5bd875996d16e668c2ce25cfc95c2	common header 1.0, payload 8576, offset 256
+verde_ce.bin	8832	7614b51e9a8f6dcfeda88bcf0612dc1a3e229e4eba4a07dfbee83ba202859c04	common header 1.0, payload 8576, offset 256
+verde_mc.bin	32044	879c3e9460b7d278258bd5e3cd99fba53be81d4f5cc2556e7eb5efc29f236313	common header 1.0, payload 31500, offset 544
+verde_rlc.bin	8448	41f3052937cdeb0376103d973223e4b5f3b11ca9604f5a2b765e3257bccae6ea	common header 1.0, payload 8192, offset 256
+verde_smc.bin	61776	80cdfc6f4adbc91727aea014c5f8d7a8a421aedbf9cc49652735fb4dd5c41109	common header 1.0, payload 61520, offset 256
+verde_k_smc.bin	63804	48bab82eaad44d35f02c63d284056c2c0f8b9cfef9c98cc13df360f0cdd05a8f	common header 1.0, payload 63548, offset 256
+VERDE_pfp.bin	8576	6f16d95f7209b5d94f98420cf6291f834804ae774b49c9d3a5cd1a6988af962b	legacy/raw or other
+VERDE_me.bin	8576	128261ffbbabac48d5df17279ba13582cf4a5878c4bc5091f7bd06861abaa735	legacy/raw or other
+VERDE_ce.bin	8576	ff33893f2264ba1bfc070695f9460a533a76f05c34384010718d83f6f564b1d6	legacy/raw or other
+VERDE_mc.bin	31076	cda77c1cbc61ff40dda4675d131aca53b46954b04073e1be57364fe346629539	legacy/raw or other
+VERDE_mc2.bin	31500	89af68fbe17a9567f5f8bb76e59f6ecc46fa05423d1e0eb8139570a036b90389	legacy/raw or other
+VERDE_rlc.bin	8192	0c4cec9b8e6fd0250aed07015d3736ca49a64d6d8284dc54c807bb6d236d17a8	legacy/raw or other
+VERDE_smc.bin	60388	3df1151efbcfac6e451179526ac3e24a44c381e6deb6c97f66f950ee822fd40c	legacy/raw or other
+si58_mc.bin	32488	5c97da8a26fd772be3a0f4dd7c244074e55b41d18cf4fff2d4a96640070fec9b	common header 1.0, payload 31944, offset 544
+TAHITI_uvd.bin	219672	dba22845897cb9c6c893beb3843ca52199f569dafa266a1afee71e7bda102867	legacy/raw or other
+TAHITI_vce.bin	48424	69a118d3657c494c9bd60236e7688a08b86a048b6ba3a4e5c99cae04495acea7	legacy/raw or other
