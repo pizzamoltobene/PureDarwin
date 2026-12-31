@@ -55,7 +55,8 @@ NS_ASSUME_NONNULL_END
     X(InternetShortcut, "com.microsoft.internet-shortcut") \
     X(FileURL, "public.file-url") X(Image, "public.image") X(PNG, "public.png") X(JPEG, "public.jpeg") \
     X(GIF, "com.compuserve.gif") X(TIFF, "public.tiff") X(BMP, "com.microsoft.bmp") X(ICNS, "com.apple.icns") \
-    X(SVG, "public.svg-image") X(HEIC, "public.heic") X(AudiovisualContent, "public.audiovisual-content") \
+    X(SVG, "public.svg-image") X(HEIC, "public.heic") X(WebP, "org.webmproject.webp") \
+    X(Spreadsheet, "public.spreadsheet") X(Presentation, "public.presentation") X(AudiovisualContent, "public.audiovisual-content") \
     X(Movie, "public.movie") X(Video, "public.video") X(Audio, "public.audio") \
     X(QuickTimeMovie, "com.apple.quicktime-movie") X(MPEG4Movie, "public.mpeg-4") \
     X(MPEG4Audio, "public.mpeg-4-audio") X(MP3, "public.mp3") X(WAV, "com.microsoft.waveform-audio") \
