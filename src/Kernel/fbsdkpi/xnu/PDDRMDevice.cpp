@@ -190,6 +190,8 @@ PDFBSD_CLASS::probe(IOService *provider, SInt32 *score)
 		PE_parse_boot_argn("pdm370x_sysinit_probe", &sysinitProbe, sizeof(sysinitProbe));
 		int pciProbe = 0;
 		PE_parse_boot_argn("pdm370x_pci_probe", &pciProbe, sizeof(pciProbe));
+		int hwTrace = 0;
+		PE_parse_boot_argn("pdm370x_hw_trace", &hwTrace, sizeof(hwTrace));
 		const uint16_t subvendor = pci->configRead16((UInt8)0x2c);
 		const uint16_t subdevice = pci->configRead16((UInt8)0x2e);
 		IODeviceMemory *vram = pci->getDeviceMemoryWithRegister(kIOPCIConfigBaseAddress0);
@@ -203,8 +205,9 @@ PDFBSD_CLASS::probe(IOService *provider, SInt32 *score)
 		if (why == NULL && ((lockProbe != 0 && lockProbe != 1) ||
 		    (sysinitProbe != 0 && sysinitProbe != 1) ||
 		    (pciProbe != 0 && pciProbe != 1) ||
-		    (lockProbe + sysinitProbe + pciProbe > 1) ||
-		    ((lockProbe == 1 || sysinitProbe == 1 || pciProbe == 1) && targetDelay == 0)))
+		    (hwTrace != 0 && hwTrace != 1) ||
+		    (lockProbe + sysinitProbe + pciProbe + hwTrace > 1) ||
+		    ((lockProbe == 1 || sysinitProbe == 1 || pciProbe == 1 || hwTrace == 1) && targetDelay == 0)))
 			why = "M370X: select one diagnostic probe with a nonzero target delay";
 		PDDRM_LOG("PDDRMradeon: M370X %04x:%04x BAR0 len 0x%llx BAR2 len 0x%llx: %s\n",
 		    subvendor, subdevice, (unsigned long long)vramLen,

@@ -35,6 +35,8 @@ void (*pd_fbsd_prepare_device)(device_t dev);
 void (*pd_fbsd_probe_release_root)(device_t root);
 // Identifies the actual Linux pci_driver registered by Radeon SYSINIT.
 driver_t *pd_fbsd_m370x_radeon_driver;
+// Only set while the exact delayed Radeon hardware attach is in flight.
+int pd_fbsd_m370x_hw_trace_active;
 int (*pd_fbsd_post_attach)(device_t dev);
 // set by the wlan glue, ethernet frames then go to if_transmit
 int pd_fbsd_frames_on_transmit;
@@ -416,6 +418,18 @@ _fbsd_init_hardware_pci(driver_t *drivers[])
 		return m370x_pci_probe_only(drivers);
 	}
 
+	bool hw_trace = !sWantIfnet && pd_fbsd_current != NULL &&
+	    strcmp(pd_fbsd_current->name, "radeonkms") == 0 &&
+	    pdos_bootarg_int("pdm370x_hw_trace", 0) == 1 &&
+	    pdos_bootarg_int("pdm370x", 0) == 1 &&
+	    pdos_bootarg_int("pdm370x_delay", 0) >= 30 &&
+	    pdos_bootarg_int("pdm370x_delay", 0) <= 120 &&
+	    pdos_pci_read(sPendingPci, PCI_vendor_id, 2) == 0x1002 &&
+	    pdos_pci_read(sPendingPci, PCI_device_id, 2) == 0x6821 &&
+	    pdos_pci_read(sPendingPci, PCI_subsystem_vendor_id, 2) == 0x106b &&
+	    pdos_pci_read(sPendingPci, PCI_subsystem_id, 2) == 0x0149;
+	if (hw_trace)
+		m370x_pci_checkpoint("H1 real attach path, before init_pci");
 	status_t status = init_pci();
 	if (status != B_OK)
 		return status;
@@ -438,7 +452,10 @@ _fbsd_init_hardware_pci(driver_t *drivers[])
 	if (pd_fbsd_prepare_device != NULL)
 		pd_fbsd_prepare_device(&probe);
 	driver_t *driver = __haiku_probe_drivers(&probe, drivers);
-	if (driver == NULL) {
+	if (hw_trace)
+		kprintf("M370X TRACE: H2 driver selection %s\n",
+		    driver == pd_fbsd_m370x_radeon_driver && driver != NULL ? "exact Radeon" : "rejected");
+	if (driver == NULL || (hw_trace && driver != pd_fbsd_m370x_radeon_driver)) {
 		dprintf("%s: no driver claimed the device\n", gDriverName);
 		pd_pci_unregister(sPendingPci);
 		device_delete_child(NULL, root);
@@ -461,9 +478,22 @@ _fbsd_init_hardware_pci(driver_t *drivers[])
 	}
 
 	int32 before = gDeviceCount;
+	if (hw_trace)
+		m370x_pci_checkpoint("H3 prepared child, before Giant");
 	mtx_lock(&Giant);
-	if (device->methods.device_probe(device) >= 0 && device_attach(device) == 0
-		&& pd_fbsd_wlan_setup(device) == 0) {
+	if (hw_trace)
+		kprintf("M370X TRACE: H4 Giant acquired, calling device_probe\n");
+	int probe_result = device->methods.device_probe(device);
+	if (hw_trace)
+		kprintf("M370X TRACE: H5 device_probe returned %d, before device_attach\n", probe_result);
+	if (hw_trace)
+		pd_fbsd_m370x_hw_trace_active = 1;
+	int attach_result = probe_result >= 0 ? device_attach(device) : B_ERROR;
+	if (hw_trace) {
+		pd_fbsd_m370x_hw_trace_active = 0;
+		kprintf("M370X TRACE: H6 device_attach returned %d\n", attach_result);
+	}
+	if (probe_result >= 0 && attach_result == 0 && pd_fbsd_wlan_setup(device) == 0) {
 		dprintf("%s: attached %s\n", gDriverName, device_get_nameunit(device));
 	} else {
 		dprintf("%s: probe, attach or wlan setup failed\n", gDriverName);
@@ -473,6 +503,8 @@ _fbsd_init_hardware_pci(driver_t *drivers[])
 		return B_ERROR;
 	}
 	mtx_unlock(&Giant);
+	if (hw_trace)
+		m370x_pci_checkpoint("H7 Giant released, hardware attach succeeded");
 	sAttachedDevice = device;
 	if (!sWantIfnet)
 		return B_OK;

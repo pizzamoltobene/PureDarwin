@@ -306,3 +306,346 @@ diff -ruN a/drivers/gpu/drm/radeon/radeon_drv.c b/drivers/gpu/drm/radeon/radeon_
  	/* Read BIOS */
  	if (!radeon_get_bios(rdev)) {
  		if (ASIC_IS_AVIVO(rdev))
+--- a/drivers/gpu/drm/radeon/radeon_kms.c
++++ b/drivers/gpu/drm/radeon/radeon_kms.c
+@@ -40,6 +40,7 @@
+ #include "radeon_asic.h"
+ #include "radeon_drv.h"
+ #include "radeon_kms.h"
++#include "pd_m370x_hw_trace.h"
+ 
+ #ifdef __FreeBSD__
+ #include <vm/vm_phys.h>
+@@ -152,7 +153,18 @@
+ 	 * properly initialize the GPU MC controller and permit
+ 	 * VRAM allocation
+ 	 */
++	M370X_HW_LOG(pdev, "R1 before radeon_device_init");
+ 	r = radeon_device_init(rdev, dev, pdev, flags);
++#ifdef __PUREDARWIN__
++	if (pd_m370x_hw_trace(pdev)) {
++		char line[100];
++		snprintf(line, sizeof(line), "M370X TRACE: R2 radeon_device_init returned %d, accel_working=%d\n", r, rdev->accel_working);
++		pdos_log(line);
++		// The attach worker is sleepable (Giant is a sleepable mutex).
++		// No Radeon spinlock is held at this function boundary.
++		pdos_sleep_us(3000000);
++	}
++#endif
+ 	if (r) {
+ 		dev_err(dev->dev, "Fatal error during GPU init\n");
+ 		goto out;
+@@ -167,8 +179,16 @@
+ 	    pdev->subsystem_vendor == 0x106b && pdev->subsystem_device == 0x0149)
+ 		DRM_INFO("M370X: device init returned, entering modeset init\n");
+ #endif
++	M370X_HW_LOG(pdev, "R3 before radeon_modeset_init");
+ 	r = radeon_modeset_init(rdev);
+ #ifdef __PUREDARWIN__
++	if (pd_m370x_hw_trace(pdev)) {
++		char line[96];
++		snprintf(line, sizeof(line), "M370X TRACE: R4 radeon_modeset_init returned %d\n", r);
++		pdos_log(line);
++		pdos_sleep_us(3000000);
++	}
++
+ 	if (pdev->vendor == 0x1002 && pdev->device == 0x6821 &&
+ 	    pdev->subsystem_vendor == 0x106b && pdev->subsystem_device == 0x0149)
+ 		DRM_INFO("M370X: modeset init returned %d\n", r);
+@@ -180,7 +200,9 @@
+ 	 * but failure is not fatal
+ 	 */
+ 	if (!r) {
++		M370X_HW_LOG(pdev, "R5 before radeon_acpi_init");
+ 		acpi_status = radeon_acpi_init(rdev);
++		M370X_HW_LOG(pdev, "R6 radeon_acpi_init returned");
+ 		if (acpi_status)
+ 			dev_dbg(dev->dev, "Error during ACPI methods call\n");
+ 	}
+@@ -196,6 +218,7 @@
+ 	}
+ 
+ out:
++	M370X_HW_LOG(pdev, "R7 radeon_driver_load_kms leaving");
+ 	if (r)
+ 		radeon_driver_unload_kms(dev);
+ 
+--- a/drivers/gpu/drm/radeon/radeon_ib.c
++++ b/drivers/gpu/drm/radeon/radeon_ib.c
+@@ -32,6 +32,7 @@
+ #include <drm/drm_file.h>
+ 
+ #include "radeon.h"
++#include "pd_m370x_hw_trace.h"
+ 
+ /*
+  * IB
+@@ -269,6 +270,13 @@
+ 		    rdev->pdev->subsystem_device == 0x0149;
+ 		if (pd_m370x)
+ 			DRM_INFO("M370X: IB ring %u %s\n", i, ring->ready ? "begin" : "not available, skipped");
++		if (pd_m370x_hw_trace(rdev->pdev)) {
++			char line[96];
++			snprintf(line, sizeof(line), "M370X TRACE: IB %u %s\n", i, ring->ready ? "begin" : "skipped");
++			pdos_log(line);
++			if (ring->ready)
++				pdos_sleep_us(2000000);
++		}
+ #endif
+ 		if (!ring->ready)
+ 			continue;
+@@ -277,6 +285,11 @@
+ #ifdef __PUREDARWIN__
+ 		if (pd_m370x)
+ 			DRM_INFO("M370X: IB ring %u returned %d\n", i, r);
++		if (pd_m370x_hw_trace(rdev->pdev)) {
++			char line[96];
++			snprintf(line, sizeof(line), "M370X TRACE: IB %u returned %d\n", i, r);
++			pdos_log(line);
++		}
+ #endif
+ 		if (r) {
+ 			radeon_fence_driver_force_completion(rdev, i);
+@@ -295,6 +308,7 @@
+ 			}
+ 		}
+ 	}
++	M370X_HW_LOG(rdev->pdev, "IB sequence completed");
+ 	return 0;
+ }
+ 
+--- a/drivers/gpu/drm/radeon/radeon_device.c
++++ b/drivers/gpu/drm/radeon/radeon_device.c
+@@ -46,6 +46,7 @@
+ #include "radeon_device.h"
+ #include "radeon_reg.h"
+ #include "radeon.h"
++#include "pd_m370x_hw_trace.h"
+ #include "atom.h"
+ 
+ static const char radeon_family_name[][16] = {
+@@ -1326,7 +1327,9 @@
+ 	rdev->vm_manager.max_pfn = radeon_vm_size << 18;
+ 
+ 	/* Set asic functions */
++	M370X_HW_LOG(pdev, "D1 before ASIC function setup");
+ 	r = radeon_asic_init(rdev);
++	M370X_HW_LOG(pdev, "D2 ASIC function setup returned");
+ 	if (r)
+ 		return r;
+ 
+@@ -1437,7 +1440,9 @@
+ 	if (runtime)
+ 		vga_switcheroo_init_domain_pm_ops(rdev->dev, &rdev->vga_pm_domain);
+ 
++	M370X_HW_LOG(pdev, "D3 before ASIC hardware init");
+ 	r = radeon_init(rdev);
++	M370X_HW_LOG(pdev, "D4 ASIC hardware init returned");
+ 	if (r)
+ 		goto failed;
+ 
+@@ -1455,9 +1460,12 @@
+ 			goto failed;
+ 	}
+ 
++	M370X_HW_LOG(pdev, "D5 before audio component init");
+ 	radeon_audio_component_init(rdev);
+ 
++	M370X_HW_LOG(pdev, "D6 before IB ring tests");
+ 	r = radeon_ib_ring_tests(rdev);
++	M370X_HW_LOG(pdev, "D7 IB ring tests returned");
+ 	if (r)
+ 		DRM_ERROR("ib ring test failed (%d).\n", r);
+ 
+@@ -1494,6 +1502,7 @@
+ 		else
+ 			DRM_INFO("radeon: acceleration disabled, skipping benchmarks\n");
+ 	}
++	M370X_HW_LOG(pdev, "D8 device initialization success path finished");
+ 	return 0;
+ 
+ failed:
+--- a/drivers/gpu/drm/radeon/radeon_display.c
++++ b/drivers/gpu/drm/radeon/radeon_display.c
+@@ -44,6 +44,7 @@
+ 
+ #include "atom.h"
+ #include "radeon.h"
++#include "pd_m370x_hw_trace.h"
+ #include "radeon_kms.h"
+ 
+ static void avivo_crtc_load_lut(struct drm_crtc *crtc)
+@@ -1578,6 +1579,7 @@
+ 	int i;
+ 	int ret;
+ 
++	M370X_HW_LOG(rdev->pdev, "K1 before mode configuration");
+ 	drm_mode_config_init(rdev_to_drm(rdev));
+ 	rdev->mode_info.mode_config_initialized = true;
+ 
+@@ -1602,13 +1604,16 @@
+ 
+ 	rdev_to_drm(rdev)->mode_config.fb_modifiers_not_supported = true;
+ 
++	M370X_HW_LOG(rdev->pdev, "K2 before mode properties");
+ 	ret = radeon_modeset_create_props(rdev);
+ 	if (ret) {
+ 		return ret;
+ 	}
+ 
+ 	/* init i2c buses */
++	M370X_HW_LOG(rdev->pdev, "K3 before I2C buses");
+ 	radeon_i2c_init(rdev);
++	M370X_HW_LOG(rdev->pdev, "K4 I2C initialized");
+ 
+ 	/* check combios for a valid hardcoded EDID - Sun servers */
+ 	if (!rdev->is_atom_bios) {
+@@ -1616,33 +1621,43 @@
+ 		radeon_combios_check_hardcoded_edid(rdev);
+ 	}
+ 
++	M370X_HW_LOG(rdev->pdev, "K5 before CRTC initialization");
+ 	/* allocate crtcs */
+ 	for (i = 0; i < rdev->num_crtc; i++) {
+ 		radeon_crtc_init(rdev_to_drm(rdev), i);
+ 	}
+ 
+ 	/* okay we should have all the bios connectors */
++	M370X_HW_LOG(rdev->pdev, "K6 before encoder/connector setup");
+ 	ret = radeon_setup_enc_conn(rdev_to_drm(rdev));
++	M370X_HW_LOG(rdev->pdev, "K7 encoder/connector setup returned");
+ 	if (!ret) {
+ 		return ret;
+ 	}
+ 
+ 	/* init dig PHYs, disp eng pll */
+ 	if (rdev->is_atom_bios) {
++		M370X_HW_LOG(rdev->pdev, "K8 before ATOM encoder init");
+ 		radeon_atom_encoder_init(rdev);
++		M370X_HW_LOG(rdev->pdev, "K9 before display PLL init");
+ 		radeon_atom_disp_eng_pll_init(rdev);
+ 	}
+ 
+ 	/* initialize hpd */
++	M370X_HW_LOG(rdev->pdev, "K10 before hotplug init");
+ 	radeon_hpd_init(rdev);
+ 
+ 	/* setup afmt */
++	M370X_HW_LOG(rdev->pdev, "K11 before audio format init");
+ 	radeon_afmt_init(rdev);
+ 
++	M370X_HW_LOG(rdev->pdev, "K12 before KMS polling");
+ 	drm_kms_helper_poll_init(rdev_to_drm(rdev));
+ 
+ 	/* do pm late init */
++	M370X_HW_LOG(rdev->pdev, "K13 before late power management");
+ 	ret = radeon_pm_late_init(rdev);
++	M370X_HW_LOG(rdev->pdev, "K14 late power management returned");
+ 
+ 	return 0;
+ }
+--- a/drivers/gpu/drm/radeon/radeon_drv.c
++++ b/drivers/gpu/drm/radeon/radeon_drv.c
+@@ -50,6 +50,7 @@
+ 
+ #include "radeon_drv.h"
+ #include "radeon.h"
++#include "pd_m370x_hw_trace.h"
+ #include "radeon_kms.h"
+ #include "radeon_ttm.h"
+ #include "radeon_device.h"
+@@ -274,6 +275,7 @@
+ 	const struct drm_format_info *format;
+ 	int ret;
+ 
++	M370X_HW_LOG(pdev, "B1 Radeon PCI hardware callback entered");
+ 	if (!ent)
+ 		return -ENODEV; /* Avoid NULL-ptr deref in drm_get_pci_dev */
+ 
+@@ -308,10 +310,13 @@
+ 		return -EPROBE_DEFER;
+ 
+ 	/* Get rid of things like offb */
++	M370X_HW_LOG(pdev, "B2 before aperture conflict handling");
+ 	ret = aperture_remove_conflicting_pci_devices(pdev, kms_driver.name);
++	M370X_HW_LOG(pdev, "B3 aperture conflict handling returned");
+ 	if (ret)
+ 		return ret;
+ 
++	M370X_HW_LOG(pdev, "B4 before DRM allocation");
+ 	rdev = devm_drm_dev_alloc(&pdev->dev, &kms_driver, typeof(*rdev), ddev);
+ 	if (IS_ERR(rdev))
+ 		return PTR_ERR(rdev);
+@@ -321,17 +326,22 @@
+ 	ddev = rdev_to_drm(rdev);
+ 	ddev->dev_private = rdev;
+ 
++	M370X_HW_LOG(pdev, "B5 before pci_enable_device");
+ 	ret = pci_enable_device(pdev);
+ 	if (ret)
+ 		goto err_free;
+ 
+ 	pci_set_drvdata(pdev, ddev);
+ 
++	M370X_HW_LOG(pdev, "B6 before Radeon KMS load");
+ 	ret = radeon_driver_load_kms(ddev, flags);
++	M370X_HW_LOG(pdev, "B7 Radeon KMS load returned");
+ 	if (ret)
+ 		goto err_agp;
+ 
++	M370X_HW_LOG(pdev, "B8 before DRM registration");
+ 	ret = drm_dev_register(ddev, flags);
++	M370X_HW_LOG(pdev, "B9 DRM registration returned");
+ 	if (ret)
+ 		goto err_agp;
+ 
+@@ -342,7 +352,9 @@
+ 	else
+ 		format = NULL;
+ 
++	M370X_HW_LOG(pdev, "B10 before DRM client setup");
+ 	drm_client_setup(ddev, format);
++	M370X_HW_LOG(pdev, "B11 DRM client setup returned");
+ 
+ #ifdef __PUREDARWIN__
+ 	/* opt-in bring-up client: colour bars on every lit crtc (boot-arg drm_testpattern=1) */
+@@ -355,9 +367,11 @@
+ 		else
+ 			/* the IOFramebuffer brings the display up when it starts */
+ 			pd_radeon_fb_register(ddev);
+-	}
+-#endif
+-
++		M370X_HW_LOG(pdev, "B12 framebuffer register path returned");
++	}
++#endif
++
++	M370X_HW_LOG(pdev, "B13 Radeon PCI hardware callback succeeded");
+ 	return 0;
+ 
+ err_agp:
+--- /dev/null
++++ b/drivers/gpu/drm/radeon/pd_m370x_hw_trace.h
+@@ -0,0 +1,22 @@
++// SPDX-License-Identifier: MIT
++#ifndef PD_M370X_HW_TRACE_H
++#define PD_M370X_HW_TRACE_H
++#ifdef __PUREDARWIN__
++extern long pd_drm_tunable_long(const char *, long);
++extern void pdos_log(const char *);
++extern void pdos_sleep_us(uint64_t);
++extern int pd_fbsd_m370x_hw_trace_active;
++static inline bool pd_m370x_hw_trace(struct pci_dev *pdev)
++{
++    return pd_fbsd_m370x_hw_trace_active == 1 && pdev != NULL && pdev->vendor == 0x1002 && pdev->device == 0x6821 &&
++        pdev->subsystem_vendor == 0x106b && pdev->subsystem_device == 0x0149 &&
++        pd_drm_tunable_long("pdm370x.hw_trace", 0) == 1 &&
++        pd_drm_tunable_long("pdm370x", 0) == 1 &&
++        pd_drm_tunable_long("pdm370x.delay", 0) >= 30 &&
++        pd_drm_tunable_long("pdm370x.delay", 0) <= 120;
++}
++#define M370X_HW_LOG(pdev, msg) do { if (pd_m370x_hw_trace(pdev)) pdos_log("M370X TRACE: " msg "\n"); } while (0)
++#else
++#define M370X_HW_LOG(pdev, msg) do { } while (0)
++#endif
++#endif

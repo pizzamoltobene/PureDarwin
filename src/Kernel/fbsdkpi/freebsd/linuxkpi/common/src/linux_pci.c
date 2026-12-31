@@ -665,7 +665,22 @@ linux_pci_attach_device(device_t dev, struct pci_driver *pdrv,
 	uintptr_t rid;
 	int error;
 	bool isdrm;
+#ifdef PD_LINUXKPI
+	extern int pdos_bootarg_int(const char *, int);
+	extern void pdos_log(const char *);
+	extern driver_t *pd_fbsd_m370x_radeon_driver;
+	extern int pd_fbsd_m370x_hw_trace_active;
+	bool hw_trace = pd_fbsd_m370x_hw_trace_active == 1 && pdrv != NULL && &pdrv->bsddriver == pd_fbsd_m370x_radeon_driver &&
+	    pdos_bootarg_int("pdm370x_hw_trace", 0) == 1 &&
+	    pdos_bootarg_int("pdm370x", 0) == 1 &&
+	    pci_get_vendor(dev) == 0x1002 && pci_get_device(dev) == 0x6821 &&
+	    pci_get_subvendor(dev) == 0x106b && pci_get_subdevice(dev) == 0x0149;
+#define M370X_LK_TRACE(msg) do { if (hw_trace) pdos_log("M370X TRACE: " msg "\n"); } while (0)
+#else
+#define M370X_LK_TRACE(msg) do { } while (0)
+#endif
 
+	M370X_LK_TRACE("A1 Linux PCI attach entered, before linux_set_current");
 	linux_set_current(curthread);
 
 	parent = device_get_parent(dev);
@@ -682,9 +697,11 @@ linux_pci_attach_device(device_t dev, struct pci_driver *pdrv,
 	if (device_get_ivars(dev) == NULL)
 		return (ENXIO);
 #endif
+	M370X_LK_TRACE("A2 before common PCI device initialization");
 	error = lkpi_pci_dev_init_common(dev, pdev);
 	if (error != 0)
 		return (error);
+	M370X_LK_TRACE("A3 common PCI init returned, before DMA state");
 	pdev->dev.release = lkpi_pci_dev_release;
 
 	if (isdrm)
@@ -699,13 +716,16 @@ linux_pci_attach_device(device_t dev, struct pci_driver *pdrv,
 	else
 		pdev->dev.irq = LINUX_IRQ_INVALID;
 	pdev->irq = pdev->dev.irq;
+	M370X_LK_TRACE("A4 before DMA init");
 	error = linux_pdev_dma_init(pdev);
 	if (error)
 		goto out_err;
 
+	M370X_LK_TRACE("A5 DMA returned, before PCI list insertion");
 	LKPI_PCI_LOCK();
 	list_add(&pdev->links, &lkpi_pci_devices);
 	LKPI_PCI_UNLOCK();
+	M370X_LK_TRACE("A6 PCI list registered, before bridge hierarchy");
 
 	/*
 	 * Create the hierarchy now as we cannot on demand later.
@@ -728,15 +748,21 @@ linux_pci_attach_device(device_t dev, struct pci_driver *pdrv,
 		ppbus = pci_upstream_bridge(pbus);
 	}
 
+	M370X_LK_TRACE("A7 bridge hierarchy returned, before Radeon callback");
 	if (pdrv != NULL) {
 		error = pdrv->probe(pdev, id);
+		M370X_LK_TRACE("A8 Radeon callback returned");
 		if (error)
 			goto out_err;
 	}
+	M370X_LK_TRACE("A9 Linux PCI attach succeeded");
 	return (0);
 
 out_err:
+	M370X_LK_TRACE("A10 Linux PCI error cleanup entered");
 	put_device(&pdev->dev);
+	M370X_LK_TRACE("A11 Linux PCI error cleanup returned");
+#undef M370X_LK_TRACE
 	return (-error);
 }
 
