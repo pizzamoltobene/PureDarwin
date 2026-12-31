@@ -1,0 +1,47 @@
+--- a/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/r535.c
++++ b/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/r535.c
+@@ -1168,13 +1168,22 @@
+ 	struct registry_list_entry *reg;
+ 	const size_t nlen = strnlen(key, REGISTRY_MAX_KEY_LENGTH) + 1;
+ 	size_t alloc_size; /* extra bytes to alloc for binary or string value */
++	size_t entry_size, total_size, reg_size;
+ 
+ 	if (nlen > REGISTRY_MAX_KEY_LENGTH)
+ 		return -EINVAL;
+ 
+ 	alloc_size = (type == REGISTRY_TABLE_ENTRY_TYPE_DWORD) ? 0 : length;
+ 
+-	reg = kmalloc(sizeof(*reg) + alloc_size, GFP_KERNEL);
++	entry_size = size_add(sizeof(PACKED_REGISTRY_ENTRY), size_add(nlen, alloc_size));
++	total_size = size_add(gsp->registry_rpc_size, entry_size);
++	reg_size = size_add(sizeof(*reg), alloc_size);
++	/* Both the RPC length and the packed registry offsets are u32. */
++	if (reg_size == SIZE_MAX || total_size > U32_MAX - sizeof(struct nvfw_gsp_rpc) - sizeof(u64)
++				 - GSP_MSG_HDR_SIZE - GSP_MSG_MIN_SIZE)
++		return -EOVERFLOW;
++
++	reg = kmalloc(reg_size, GFP_KERNEL);
+ 	if (!reg)
+ 		return -ENOMEM;
+ 
+@@ -1199,7 +1208,7 @@
+ 	reg->type = type;
+ 
+ 	list_add_tail(&reg->head, &gsp->registry_list);
+-	gsp->registry_rpc_size += sizeof(PACKED_REGISTRY_ENTRY) + nlen + alloc_size;
++	gsp->registry_rpc_size = total_size;
+ 
+ 	return 0;
+ }
+@@ -1260,7 +1269,10 @@
+ 	unsigned int i = 0;
+ 
+ 	registry->numEntries = list_count_nodes(&gsp->registry_list);
+-	str_offset = struct_size(registry, entries, registry->numEntries);
++	/* add_registry bounds the total, including every entry, before allocation.
++	 * Explicit element size avoids clang typeof on a counted flexible array. */
++	str_offset = size_add(sizeof(*registry),
++			       size_mul(registry->numEntries, sizeof(PACKED_REGISTRY_ENTRY)));
+ 
+ 	list_for_each_entry_safe(reg, n, &gsp->registry_list, head) {
+ 		registry->entries[i].type = reg->type;
