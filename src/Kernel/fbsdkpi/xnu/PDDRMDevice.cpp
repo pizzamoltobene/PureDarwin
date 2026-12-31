@@ -15,6 +15,9 @@
 #include "pd_fbsd_driver.h"
 #include "pd_fbsd_xnu.h"
 #include "pd_drm_fb.h"
+#ifdef PDDRM_M370X_BRINGUP
+#include "pd_m370x_preflight.h"
+#endif
 
 extern "C" const char *pd_driver_last_error(void);
 
@@ -142,6 +145,34 @@ PDFBSD_CLASS::probe(IOService *provider, SInt32 *score)
 			pci->setProperty("PDDRMStatus", "probe declined by the boot-arg " PDDRM_GATE_BOOTARG);
 		return NULL;
 	}
+#ifdef PDDRM_M370X_BRINGUP
+	// Cape Verde is not part of the original TeraScale matching range.
+	// This first bring-up is deliberately opt-in, and never writes PCI BARs
+	// to determine their size. Preserve the existing display fallback.
+	if (pci != NULL && pci->configRead16(kIOPCIConfigVendorID) == 0x1002 &&
+	    pci->configRead16(kIOPCIConfigDeviceID) == 0x6821) {
+		int enabled = 0, delay = 0;
+		PE_parse_boot_argn("pdm370x", &enabled, sizeof(enabled));
+		PE_parse_boot_argn("pddrm_delay", &delay, sizeof(delay));
+		const uint16_t subvendor = pci->configRead16((UInt8)0x2c);
+		const uint16_t subdevice = pci->configRead16((UInt8)0x2e);
+		IODeviceMemory *vram = pci->getDeviceMemoryWithRegister(kIOPCIConfigBaseAddress0);
+		IODeviceMemory *mmio = pci->getDeviceMemoryWithRegister(kIOPCIConfigBaseAddress2);
+		const uint64_t vramLen = vram != NULL ? vram->getLength() : 0;
+		const uint64_t mmioLen = mmio != NULL ? mmio->getLength() : 0;
+		const uint32_t bar0 = pci->configRead32(kIOPCIConfigBaseAddress0);
+		const uint32_t bar2 = pci->configRead32(kIOPCIConfigBaseAddress2);
+		const char *why = pd_m370x_preflight(subvendor, subdevice, enabled, delay,
+		    bar0, bar2, vramLen, mmioLen);
+		PDDRM_LOG("PDDRMradeon: M370X %04x:%04x BAR0 len 0x%llx BAR2 len 0x%llx: %s\n",
+		    subvendor, subdevice, (unsigned long long)vramLen,
+		    (unsigned long long)mmioLen, why == NULL ? "preflight passed" : why);
+		if (why != NULL) {
+			pci->setProperty("PDDRMStatus", why);
+			return NULL;
+		}
+	}
+#endif
 	return IOService::probe(provider, score);
 }
 #endif

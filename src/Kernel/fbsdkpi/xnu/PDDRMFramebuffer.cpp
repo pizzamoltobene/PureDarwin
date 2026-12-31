@@ -77,6 +77,13 @@ public:
 		IOUserClient **handler) override;
 
 	IOReturn enableController() override;
+#ifdef PDDRM_M370X_BRINGUP
+	// The 2026.12.1 IOGraphicsFamily declares this optional diagnostic
+	// method but does not implement it. Explicitly report unsupported
+	// instead of importing the unresolved base implementation.
+	IOReturn diagnoseReport(void *, void *, void *, void *) override
+	{ return kIOReturnUnsupported; }
+#endif
 	const char *getPixelFormats() override;
 	IOReturn getCurrentDisplayMode(IODisplayModeID *displayMode, IOIndex *depth) override;
 	IOReturn setDisplayMode(IODisplayModeID displayMode, IOIndex depth) override;

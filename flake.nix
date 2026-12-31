@@ -2552,7 +2552,10 @@
             mkdir -p $fw
             for n in BARTS_pfp BARTS_me BARTS_mc BARTS_smc TURKS_pfp TURKS_me TURKS_mc TURKS_smc \
               CAICOS_pfp CAICOS_me CAICOS_mc CAICOS_smc BTC_rlc SUMO_uvd \
-              RV730_pfp RV730_me RV730_smc R700_rlc RV710_uvd; do
+              RV730_pfp RV730_me RV730_smc R700_rlc RV710_uvd \
+              verde_pfp verde_me verde_ce verde_mc verde_rlc verde_smc verde_k_smc \
+              VERDE_pfp VERDE_me VERDE_ce VERDE_mc VERDE_mc2 VERDE_rlc VERDE_smc \
+              si58_mc TAHITI_uvd TAHITI_vce; do
               for src in ${pkgs.linux-firmware}/lib/firmware/radeon/$n.bin*; do
                 [ -e "$src" ] || continue
                 case "$src" in
