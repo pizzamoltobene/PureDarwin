@@ -180,3 +180,88 @@ diff -ruN a/drivers/gpu/drm/radeon/radeon_drv.c b/drivers/gpu/drm/radeon/radeon_
  	if (!r || rdev->bios == NULL) {
  		DRM_ERROR("Unable to locate a BIOS ROM\n");
  		rdev->bios = NULL;
+--- a/drivers/gpu/drm/radeon/si.c
++++ b/drivers/gpu/drm/radeon/si.c
+@@ -6501,7 +6501,19 @@
+ 		dev_err(rdev->dev, "failed initializing UVD (%d).\n", r);
+ 		return;
+ 	}
++}
++
++#ifdef __PUREDARWIN__
++/* Diagnostic isolation: on this exact Apple card, defer the video
++ * encoder before it owns BOs, IRQ fences or rings. Never report the
++ * skipped path as passing; normal Radeon and other engines are unchanged. */
++static bool pd_m370x_defer_vce(uint16_t vendor, uint16_t device,
++    uint16_t subvendor, uint16_t subdevice, long opt)
++{
++	return opt == 1 && vendor == 0x1002 && device == 0x6821 &&
++	    subvendor == 0x106b && subdevice == 0x0149;
+ }
++#endif
+ 
+ static void si_vce_init(struct radeon_device *rdev)
+ {
+@@ -6510,6 +6522,18 @@
+ 	if (!rdev->has_vce)
+ 		return;
+ 
++#ifdef __PUREDARWIN__
++	{
++		extern long pd_drm_tunable_long(const char *path, long def);
++		if (pd_m370x_defer_vce(rdev->pdev->vendor, rdev->pdev->device,
++		    rdev->pdev->subsystem_vendor, rdev->pdev->subsystem_device,
++		    pd_drm_tunable_long("pdm370x.vce_defer", 0))) {
++			DRM_INFO("M370X: diagnostic VCE encoding deferred; rings 6/7 not available\n");
++			rdev->has_vce = false;
++			return;
++		}
++	}
++#endif
+ 	r = radeon_vce_init(rdev);
+ 	if (r) {
+ 		dev_err(rdev->dev, "failed VCE (%d) init.\n", r);
+--- a/drivers/gpu/drm/radeon/radeon_ib.c
++++ b/drivers/gpu/drm/radeon/radeon_ib.c
+@@ -263,10 +263,21 @@
+ 	for (i = 0; i < RADEON_NUM_RINGS; ++i) {
+ 		struct radeon_ring *ring = &rdev->ring[i];
+ 
++#ifdef __PUREDARWIN__
++		bool pd_m370x = rdev->pdev->vendor == 0x1002 &&
++		    rdev->pdev->device == 0x6821 && rdev->pdev->subsystem_vendor == 0x106b &&
++		    rdev->pdev->subsystem_device == 0x0149;
++		if (pd_m370x)
++			DRM_INFO("M370X: IB ring %u %s\n", i, ring->ready ? "begin" : "not available, skipped");
++#endif
+ 		if (!ring->ready)
+ 			continue;
+ 
+ 		r = radeon_ib_test(rdev, i, ring);
++#ifdef __PUREDARWIN__
++		if (pd_m370x)
++			DRM_INFO("M370X: IB ring %u returned %d\n", i, r);
++#endif
+ 		if (r) {
+ 			radeon_fence_driver_force_completion(rdev, i);
+ 			ring->ready = false;
+--- a/drivers/gpu/drm/radeon/radeon_kms.c
++++ b/drivers/gpu/drm/radeon/radeon_kms.c
+@@ -162,7 +162,17 @@
+ 	 * otherwise it should provide enough functionalities
+ 	 * for shadowfb to run
+ 	 */
++#ifdef __PUREDARWIN__
++	if (pdev->vendor == 0x1002 && pdev->device == 0x6821 &&
++	    pdev->subsystem_vendor == 0x106b && pdev->subsystem_device == 0x0149)
++		DRM_INFO("M370X: device init returned, entering modeset init\n");
++#endif
+ 	r = radeon_modeset_init(rdev);
++#ifdef __PUREDARWIN__
++	if (pdev->vendor == 0x1002 && pdev->device == 0x6821 &&
++	    pdev->subsystem_vendor == 0x106b && pdev->subsystem_device == 0x0149)
++		DRM_INFO("M370X: modeset init returned %d\n", r);
++#endif
+ 	if (r)
+ 		dev_err(dev->dev, "Fatal error during modeset init\n");
+ 
