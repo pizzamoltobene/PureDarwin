@@ -221,6 +221,17 @@ typedef struct {
 } IOUSBEndpointProperties;
 #pragma pack(pop)
 enum { kUSBEndpointPropertiesVersion3 = 3 };
+// Public USBPowerRequestTypes values.
+enum {
+    kUSBPowerDuringSleep = 0,
+    kUSBPowerDuringWake = 1,
+    kUSBPowerRequestWakeRelease = 2,
+    kUSBPowerRequestSleepRelease = 3,
+    kUSBPowerRequestWakeReallocate = 4,
+    kUSBPowerRequestSleepReallocate = 5,
+    kUSBPowerDuringWakeRevocable = 6,
+    kUSBPowerDuringWakeUSB3 = 7
+};
 
 /* EncodeRequest: packs a standard USB control-request signature (request,
  * direction, type, recipient) the way USBHub.h's kXxxFeature-style

@@ -524,3 +524,55 @@ IOUSBHubPolicyMaker *IOUSBDevice::GetHubParent()
 OSMetaClassDefineReservedUnused(IOUSBDevice, 17);
 OSMetaClassDefineReservedUnused(IOUSBDevice, 18);
 OSMetaClassDefineReservedUnused(IOUSBDevice, 19);
+
+// The address is controller-owned. SetAddress updates the nub during initial
+// enumeration; changing it underneath existing endpoint mappings is not
+// supported by the current UIMs. Do not send a SET_ADDRESS transaction here.
+void IOUSBDevice::SetAddress(USBDeviceAddress address)
+{
+    if (address == _address) return;
+    if (address > 127 || _currentConfigValue || _pipeZero) {
+        IOLog("IOUSBDevice::SetAddress: refusing address change with invalid or active endpoints\n");
+        return;
+    }
+    _address = address;
+}
+
+// The current root-port UIM stack supplies only its standard configured
+// current budget. It has no extra-current allocator. A request may legally
+// be refused by returning zero; never claim unreserved current.
+UInt32 IOUSBDevice::RequestExtraPower(UInt32 type, UInt32 requestedPower)
+{
+    (void)type;
+    (void)requestedPower;
+    return 0;
+}
+
+UInt32 IOUSBDevice::GetExtraPowerAllocated(UInt32 type)
+{
+    if (!_expansionData) return 0;
+    switch (type) {
+    case kUSBPowerDuringSleep: return _expansionData->_sleepPowerAllocated;
+    case kUSBPowerDuringWake: return _expansionData->_wakePowerAllocated;
+    case kUSBPowerDuringWakeRevocable: return _expansionData->_wakeRevocablePowerAllocated;
+    case kUSBPowerDuringWakeUSB3: return _expansionData->_wakeUSB3PowerAllocated;
+    default: return 0;
+    }
+}
+
+IOReturn IOUSBDevice::ReturnExtraPower(UInt32 type, UInt32 returnedPower)
+{
+    switch (type) {
+    case kUSBPowerDuringSleep:
+    case kUSBPowerDuringWake:
+    case kUSBPowerDuringWakeRevocable:
+    case kUSBPowerDuringWakeUSB3:
+        // There is no allocator to notify, and none of these requests can
+        // have reserved current. Refuse nonzero returns, rather than pretend
+        // to release a power budget that this driver never acquired.
+        return returnedPower == 0 ? kIOReturnSuccess : kIOReturnNotPermitted;
+    default:
+        // Hub-wide release/reallocate notifications require a real policy maker.
+        return kIOReturnUnsupported;
+    }
+}

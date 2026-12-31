@@ -471,3 +471,41 @@ IOReturn IOUSBInterface::GetEndpointPropertiesV3(IOUSBEndpointProperties *proper
     properties->wBytesPerInterval = v.bytesPerInterval;
     return kIOReturnSuccess;
 }
+
+// USB 3.x function suspend is a standard OUT interface control request.
+// Only the two defined option bits are accepted; no silent device status
+// changes are emulated in software.
+IOReturn IOUSBInterface::SetFunctionSuspendFeature(UInt8 options)
+{
+    const UInt8 valid = (1u << kUSBLowPowerSuspendStateBit) |
+                        (1u << kUSBFunctionRemoteWakeEnableBit);
+    if (options & ~valid) return kIOReturnBadArgument;
+    if (!_device) return kIOReturnNotAttached;
+    if (_device->GetSpeed() != kUSBDeviceSpeedSuper) return kIOReturnUnsupported;
+
+    IOUSBDevRequest req = {};
+    req.bmRequestType = USBmakebmRequestType(kUSBOut, kUSBStandard, kUSBInterface);
+    req.bRequest = kUSBRqSetFeature;
+    req.wValue = kUSBFeatureFunctionSuspend;
+    req.wIndex = (UInt16)_bInterfaceNumber | ((UInt16)options << 8);
+    req.wLength = 0;
+    IOReturn ret = _device->DeviceRequest(&req);
+    if (ret != kIOReturnSuccess) return ret;
+    if (req.wLenDone != 0) return kIOReturnOverrun;
+    return kIOReturnSuccess;
+}
+
+IOReturn IOUSBInterface::EnableRemoteWake(bool enable)
+{
+    if (!_device) return kIOReturnNotAttached;
+    if (_device->GetSpeed() != kUSBDeviceSpeedSuper) return kIOReturnUnsupported;
+    USBStatus status = 0;
+    IOReturn ret = GetInterfaceStatus(&status);
+    if (ret != kIOReturnSuccess) return ret;
+    const bool capable = (status & (1u << kUSBFunctionRemoteWakeCapableBit)) != 0;
+    const bool enabled = (status & (1u << kUSBFunctionRemoteWakeupBit)) != 0;
+    if (enable && !capable) return kIOReturnUnsupported;
+    if (enable == enabled) return kIOReturnSuccess;
+    // Request function remote wake, without requesting low-power suspend.
+    return SetFunctionSuspendFeature(enable ? (1u << kUSBFunctionRemoteWakeEnableBit) : 0);
+}
