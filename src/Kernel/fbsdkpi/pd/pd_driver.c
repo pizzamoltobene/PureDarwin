@@ -31,6 +31,10 @@ int32 gDeviceCount;
 // set by the linuxkpi glue, which keeps pci state in each device's ivars and
 // makes the wlan vap once the driver attached
 void (*pd_fbsd_prepare_device)(device_t dev);
+// LKPI registers a cleanup hook for the narrowly scoped probe-only test.
+void (*pd_fbsd_probe_release_root)(device_t root);
+// Identifies the actual Linux pci_driver registered by Radeon SYSINIT.
+driver_t *pd_fbsd_m370x_radeon_driver;
 int (*pd_fbsd_post_attach)(device_t dev);
 // set by the wlan glue, ethernet frames then go to if_transmit
 int pd_fbsd_frames_on_transmit;
@@ -275,6 +279,124 @@ report_probed_device(int bus, void *compat_device, driver_t *driver,
 	free_compat_device(compat_device);
 }
 
+// Diagnostic only: exercise newbus matching and the actual PCI probe, without
+// ever invoking the real Linux driver's hardware attach. The attach mutex
+// already serializes the shared driver context; Giant is held only for probe.
+static bool
+m370x_pci_probe_enabled(void)
+{
+	int delay = pdos_bootarg_int("pdm370x_delay", 0);
+	return sPendingPci != NULL && !sWantIfnet && pd_fbsd_current != NULL &&
+	    strcmp(pd_fbsd_current->name, "radeonkms") == 0 &&
+	    pdos_bootarg_int("pdm370x", 0) == 1 &&
+	    pdos_bootarg_int("pdm370x_pci_probe", 0) == 1 &&
+	    pdos_bootarg_int("pdm370x_lock_probe", 0) == 0 &&
+	    pdos_bootarg_int("pdm370x_sysinit_probe", 0) == 0 &&
+	    delay >= 30 && delay <= 120 &&
+	    pdos_pci_read(sPendingPci, PCI_vendor_id, 2) == 0x1002 &&
+	    pdos_pci_read(sPendingPci, PCI_device_id, 2) == 0x6821 &&
+	    pdos_pci_read(sPendingPci, PCI_subsystem_vendor_id, 2) == 0x106b &&
+	    pdos_pci_read(sPendingPci, PCI_subsystem_id, 2) == 0x0149;
+}
+
+static void
+m370x_pci_checkpoint(const char *stage)
+{
+	printf("M370X TRACE: %s\n", stage);
+	// Only on the dedicated delayed diagnostic thread, outside Giant.
+	pdos_sleep_us(3000000);
+}
+
+static status_t
+m370x_pci_probe_only(driver_t *drivers[])
+{
+	device_t root = NULL;
+	bool registered = false;
+	status_t status;
+	struct device probe = {};
+	device_t device = NULL;
+	driver_t *driver = NULL;
+	int probe_result = -1;
+
+	m370x_pci_checkpoint("L1 entering LinuxKPI PCI path, attach prohibited");
+	if (pd_fbsd_probe_release_root == NULL || pd_fbsd_m370x_radeon_driver == NULL) {
+		printf("M370X TRACE: missing LKPI cleanup hook or Radeon registration; no attach\n");
+		return B_NOT_SUPPORTED;
+	}
+	status = init_pci();
+	if (status != B_OK)
+		goto done;
+	m370x_pci_checkpoint("L2 init_pci returned; before root allocation");
+	status = init_root_device(&root, BUS_pci);
+	if (status != B_OK)
+		goto done;
+	m370x_pci_checkpoint("L3 root allocated; before PCI registration");
+	status = pd_pci_register(sPendingPci, get_device_pci_info(root));
+	if (status != B_OK)
+		goto done;
+	registered = true;
+	m370x_pci_checkpoint("L4 PCI registered; before compatibility resources");
+	probe.parent = root;
+	probe.root = root;
+	if (pd_fbsd_prepare_device == NULL) {
+		status = B_NOT_SUPPORTED;
+		goto done;
+	}
+	pd_fbsd_prepare_device(&probe);
+	if (device_get_ivars(&probe) == NULL) {
+		status = B_NO_MEMORY;
+		goto done;
+	}
+	m370x_pci_checkpoint("L5 resources prepared; before driver selection");
+	driver = __haiku_probe_drivers(&probe, drivers);
+	if (driver == NULL || driver != pd_fbsd_m370x_radeon_driver) {
+		printf("M370X TRACE: L6 driver selection failed or wrong driver: %s\n",
+		    driver != NULL ? driver->name : "(none)");
+		status = B_NOT_SUPPORTED;
+		goto done;
+	}
+	m370x_pci_checkpoint("L6 exact Radeon registration selected; before child allocation");
+	device = device_add_child(root, NULL, 0);
+	if (device == NULL) {
+		status = B_NO_MEMORY;
+		goto done;
+	}
+	strlcpy(device->device_name, driver->name, sizeof(device->device_name));
+	pd_fbsd_prepare_device(device);
+	if (device_get_ivars(device) == NULL || device_set_driver(device, driver) != 0) {
+		status = B_ERROR;
+		goto done;
+	}
+	m370x_pci_checkpoint("L7 child prepared; before Giant");
+	mtx_lock(&Giant);
+	printf("M370X TRACE: L8 Giant acquired; before device_probe\n");
+	probe_result = device->methods.device_probe(device);
+	mtx_unlock(&Giant);
+	printf("M370X TRACE: L9 device_probe returned %d; Giant released; no device_attach\n",
+	    probe_result);
+	pdos_sleep_us(3000000);
+	status = probe_result >= 0 ? B_OK : B_NOT_SUPPORTED;
+
+done:
+	// No driver hardware attach occurred, so no driver detach is needed.
+	// The registered provider and LKPI's root-specific ivars are temporary.
+	if (registered)
+		pd_pci_unregister(sPendingPci);
+	if (root != NULL) {
+		// Children for this diagnostic have never attached. No ivars can
+		// be used after the complete root deletion.
+		int cleanup = device_delete_child(NULL, root);
+		if (cleanup != 0) {
+			printf("M370X TRACE: L10 root cleanup failed %d\n", cleanup);
+			return B_ERROR;
+		}
+		pd_fbsd_probe_release_root(root);
+	}
+	printf("M370X TRACE: L10 probe-only cleanup complete; status %d; hardware attach skipped\n",
+	    (int)status);
+	return status;
+}
+
 // called from the driver's __haiku_init_hardware with its driver list, while
 // pd_fbsd_attach_pci has a device pending
 status_t
@@ -282,6 +404,17 @@ _fbsd_init_hardware_pci(driver_t *drivers[])
 {
 	if (sPendingPci == NULL)
 		return B_NOT_SUPPORTED;
+	// A requested M370X diagnostic must never fall through to real attach,
+	// even if a shared-layer identity or prerequisite check fails.
+	if (!sWantIfnet && pdos_bootarg_int("pdm370x_pci_probe", 0) != 0 &&
+	    pdos_pci_read(sPendingPci, PCI_vendor_id, 2) == 0x1002 &&
+	    pdos_pci_read(sPendingPci, PCI_device_id, 2) == 0x6821) {
+		if (!m370x_pci_probe_enabled()) {
+			printf("M370X TRACE: PCI probe rejected by shared-layer gate; no attach\n");
+			return B_NOT_SUPPORTED;
+		}
+		return m370x_pci_probe_only(drivers);
+	}
 
 	status_t status = init_pci();
 	if (status != B_OK)

@@ -33,6 +33,8 @@
 #define PD_LKPI_MAX_ROOTS	24
 
 extern void (*pd_fbsd_prepare_device)(device_t dev);
+extern void (*pd_fbsd_probe_release_root)(device_t root);
+extern driver_t *pd_fbsd_m370x_radeon_driver;
 
 static driver_t *sDrivers[PD_LKPI_MAX_DRIVERS + 1];
 static int sDriverCount;
@@ -61,6 +63,21 @@ devinfo_for_root(device_t root)
 	sInfos[free_slot].root = root;
 	sInfos[free_slot].dinfo = dinfo;
 	return dinfo;
+}
+
+// Used only after the M370X probe-only path has deleted its entire root.
+// Do not leave a dangling root pointer or consume one of the finite slots.
+static void
+pd_lkpi_forget_probe_root(device_t root)
+{
+	for (int i = 0; i < PD_LKPI_MAX_ROOTS; i++) {
+		if (sInfos[i].root == root) {
+			(free)(sInfos[i].dinfo);
+			sInfos[i].dinfo = NULL;
+			sInfos[i].root = NULL;
+			return;
+		}
+	}
 }
 
 // fills the devinfo from the device's pci_info and config space
@@ -147,6 +164,11 @@ pd_lkpi_pci_driver_add(struct driver *driver)
 	sDrivers[sDriverCount++] = driver;
 	sDrivers[sDriverCount] = NULL;
 	pd_fbsd_prepare_device = lkpi_prepare_device;
+	pd_fbsd_probe_release_root = pd_lkpi_forget_probe_root;
+	// FreeBSD calls several DRM drivers "drmn". Record the exact driver
+	// registered during Radeon SYSINIT, rather than comparing that name.
+	if (strcmp(gDriverName, "radeonkms") == 0)
+		pd_fbsd_m370x_radeon_driver = driver;
 	return 0;
 }
 
