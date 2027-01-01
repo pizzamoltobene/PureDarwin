@@ -676,3 +676,27 @@ diff -ruN a/drivers/gpu/drm/radeon/radeon_drv.c b/drivers/gpu/drm/radeon/radeon_
  #endif
  	M370X_HW_LOG(pdev, "R3 before radeon_modeset_init");
  	r = radeon_modeset_init(rdev);
+--- a/drivers/gpu/drm/radeon/radeon_ib.c
++++ b/drivers/gpu/drm/radeon/radeon_ib.c
+@@ -274,13 +274,19 @@
+ 			char line[96];
+ 			snprintf(line, sizeof(line), "M370X TRACE: IB %u %s\n", i, ring->ready ? "begin" : "skipped");
+ 			pdos_log(line);
+-			if (ring->ready)
+-				pdos_sleep_us(2000000);
++			/* No artificial delay in the exact-target IB diagnostic. */
+ 		}
+ #endif
+ 		if (!ring->ready)
+ 			continue;
+ 
++#ifdef __PUREDARWIN__
++		if (pd_m370x_hw_trace(rdev->pdev)) {
++			char line[96];
++			snprintf(line, sizeof(line), "M370X TRACE: IB %u calling actual test, no diagnostic sleep\n", i);
++			pdos_log(line);
++		}
++#endif
+ 		r = radeon_ib_test(rdev, i, ring);
+ #ifdef __PUREDARWIN__
+ 		if (pd_m370x)
