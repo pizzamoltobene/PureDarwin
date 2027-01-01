@@ -649,3 +649,30 @@ diff -ruN a/drivers/gpu/drm/radeon/radeon_drv.c b/drivers/gpu/drm/radeon/radeon_
 +#define M370X_HW_LOG(pdev, msg) do { } while (0)
 +#endif
 +#endif
+--- a/drivers/gpu/drm/radeon/radeon_kms.c
++++ b/drivers/gpu/drm/radeon/radeon_kms.c
+@@ -160,9 +160,9 @@
+ 		char line[100];
+ 		snprintf(line, sizeof(line), "M370X TRACE: R2 radeon_device_init returned %d, accel_working=%d\n", r, rdev->accel_working);
+ 		pdos_log(line);
+-		// The attach worker is sleepable (Giant is a sleepable mutex).
+-		// No Radeon spinlock is held at this function boundary.
+-		pdos_sleep_us(3000000);
++		/* Physical R2 trace stopped during this former diagnostic delay.
++		 * Do not add a scheduling gap at the hardware-to-display boundary. */
++		M370X_HW_LOG(pdev, "R2A no diagnostic delay; checking device init result");
+ 	}
+ #endif
+ 	if (r) {
+@@ -175,9 +175,11 @@
+ 	 * for shadowfb to run
+ 	 */
+ #ifdef __PUREDARWIN__
++	M370X_HW_LOG(pdev, "R2B before DRM_INFO at modeset boundary");
+ 	if (pdev->vendor == 0x1002 && pdev->device == 0x6821 &&
+ 	    pdev->subsystem_vendor == 0x106b && pdev->subsystem_device == 0x0149)
+ 		DRM_INFO("M370X: device init returned, entering modeset init\n");
++	M370X_HW_LOG(pdev, "R2C DRM_INFO returned");
+ #endif
+ 	M370X_HW_LOG(pdev, "R3 before radeon_modeset_init");
+ 	r = radeon_modeset_init(rdev);
